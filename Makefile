@@ -1,4 +1,4 @@
-GOLANGCI_VERSION ?= v2.13.2
+GOLANGCI_VERSION ?= v2.15.0
 
 .PHONY: help tools check build lint fmt test test-race test-integration bench vuln
 
