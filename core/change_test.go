@@ -1,0 +1,164 @@
+package core_test
+
+import (
+	"errors"
+	"maps"
+	"testing"
+	"time"
+
+	"github.com/CePseudoBE/gemel/core"
+)
+
+func samePropertyValue(a, b core.Property) bool {
+	return a.Value == b.Value && a.Unit == b.Unit && a.ObservedAt.Equal(b.ObservedAt)
+}
+
+func mustParseID(t *testing.T, s string) core.EntityID {
+	t.Helper()
+	id, err := core.ParseEntityID(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestApply(t *testing.T) {
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	otherRoom := mustParseID(t, "urn:ngsi-ld:Room:K2.06")
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+
+	property := func(value float64, unit string, at time.Time) core.Property {
+		return core.Property{Value: core.NumberValue(value), Unit: unit, ObservedAt: at}
+	}
+	temperature := property(21.5, "celsius", t0)
+
+	tests := []struct {
+		name    string
+		entity  core.Entity
+		change  core.Change
+		want    core.Entity
+		wantErr error
+	}{
+		{
+			name:   "new property on empty map",
+			entity: core.Entity{ID: room, Properties: map[string]core.Property{}},
+			change: core.Change{EntityID: room, Name: "co2", Property: property(400, "ppm", t0)},
+			want:   core.Entity{ID: room, Properties: map[string]core.Property{"co2": property(400, "ppm", t0)}},
+		},
+		{
+			name:   "nil properties map",
+			entity: core.Entity{ID: room},
+			change: core.Change{EntityID: room, Name: "co2", Property: property(400, "ppm", t0)},
+			want:   core.Entity{ID: room, Properties: map[string]core.Property{"co2": property(400, "ppm", t0)}},
+		},
+		{
+			name:   "newer reading replaces value and unit",
+			entity: core.Entity{ID: room, Properties: map[string]core.Property{"co2": property(400, "ppm", t0)}},
+			change: core.Change{EntityID: room, Name: "co2", Property: property(500, "ppb", t0.Add(time.Minute))},
+			want:   core.Entity{ID: room, Properties: map[string]core.Property{"co2": property(500, "ppb", t0.Add(time.Minute))}},
+		},
+		{
+			name:   "late reading ignored",
+			entity: core.Entity{ID: room, Properties: map[string]core.Property{"co2": property(400, "ppm", t0)}},
+			change: core.Change{EntityID: room, Name: "co2", Property: property(500, "ppb", t0.Add(-time.Minute))},
+			want:   core.Entity{ID: room, Properties: map[string]core.Property{"co2": property(400, "ppm", t0)}},
+		},
+		{
+			name:   "equal observedAt with different value ignored",
+			entity: core.Entity{ID: room, Properties: map[string]core.Property{"co2": property(400, "ppm", t0)}},
+			change: core.Change{EntityID: room, Name: "co2", Property: property(500, "ppb", t0)},
+			want:   core.Entity{ID: room, Properties: map[string]core.Property{"co2": property(400, "ppm", t0)}},
+		},
+		{
+			name: "other property untouched",
+			entity: core.Entity{ID: room, Properties: map[string]core.Property{
+				"co2":         property(400, "ppm", t0),
+				"temperature": temperature,
+			}},
+			change: core.Change{EntityID: room, Name: "co2", Property: property(500, "ppm", t0.Add(time.Minute))},
+			want: core.Entity{ID: room, Properties: map[string]core.Property{
+				"co2":         property(500, "ppm", t0.Add(time.Minute)),
+				"temperature": temperature,
+			}},
+		},
+		{
+			name:    "id mismatch",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: otherRoom, Name: "co2", Property: property(400, "ppm", t0)},
+			wantErr: core.ErrIDMismatch,
+		},
+		{
+			name:    "empty name",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: room, Name: "", Property: property(400, "ppm", t0)},
+			wantErr: core.ErrEmptyName,
+		},
+		{
+			name:    "zero observedAt",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: room, Name: "co2", Property: property(400, "ppm", time.Time{})},
+			wantErr: core.ErrZeroObservedAt,
+		},
+		{
+			name:    "empty value",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: room, Name: "co2", Property: core.Property{Unit: "ppm", ObservedAt: t0}},
+			wantErr: core.ErrEmptyValue,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := core.Apply(tt.entity, tt.change)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Errorf("Apply() error = %v, want %v", err, tt.wantErr)
+				}
+				if !errors.Is(err, core.ErrInvalidChange) {
+					t.Errorf("Apply() error = %v, want ErrInvalidChange", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Apply() unexpected error: %v", err)
+			}
+			if got.ID != tt.want.ID {
+				t.Errorf("ID = %v, want %v", got.ID, tt.want.ID)
+			}
+			if !maps.EqualFunc(got.Properties, tt.want.Properties, samePropertyValue) {
+				t.Errorf("Properties = %v, want %v", got.Properties, tt.want.Properties)
+			}
+		})
+	}
+}
+
+func TestApplyDoesNotMutateInput(t *testing.T) {
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	original := core.Property{Value: core.NumberValue(400), Unit: "ppm", ObservedAt: t0}
+	entity := core.Entity{ID: room, Properties: map[string]core.Property{"co2": original}}
+	newer := core.Property{Value: core.NumberValue(500), Unit: "ppm", ObservedAt: t0.Add(time.Minute)}
+
+	tests := []struct {
+		name   string
+		change core.Change
+	}{
+		{name: "replace existing key", change: core.Change{EntityID: room, Name: "co2", Property: newer}},
+		{name: "add new key", change: core.Change{EntityID: room, Name: "temperature", Property: newer}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := core.Apply(entity, tt.change)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got.Properties["co2"] = core.Property{Value: core.NumberValue(999), Unit: "ppm", ObservedAt: t0}
+
+			if len(entity.Properties) != 1 {
+				t.Errorf("input has %d properties, want 1", len(entity.Properties))
+			}
+			if !samePropertyValue(entity.Properties["co2"], original) {
+				t.Errorf("input mutated: %v, want %v", entity.Properties["co2"], original)
+			}
+		})
+	}
+}
