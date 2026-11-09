@@ -1,0 +1,27 @@
+# Build output
+/bin/
+/dist/
+*.test
+*.out
+cover.out
+bench.txt
+
+# Local data
+*.db
+*.db-journal
+*.sqlite
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+
+# Personal AI tool files (never commit your own)
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/worktrees/

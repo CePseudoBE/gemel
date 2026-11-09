@@ -1,0 +1,113 @@
+version: "2"
+
+run:
+  go: "1.27"
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - copyloopvar
+    - depguard
+    - errname
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - gocognit
+    - gocritic
+    - gosec
+    - intrange
+    - misspell
+    - nilerr
+    - noctx
+    - nolintlint
+    - perfsprint
+    - revive
+    - rowserrcheck
+    - sqlclosecheck
+    - thelper
+    - tparallel
+    - unconvert
+    - unparam
+    - usestdlibvars
+
+  settings:
+    gocognit:
+      min-complexity: 25
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    govet:
+      enable-all: true
+      disable: [fieldalignment, shadow]
+    revive:
+      rules:
+        - name: exported
+        - name: context-as-argument
+        - name: error-return
+    forbidigo:
+      forbid:
+        - pattern: '^fmt\.Print(f|ln)?$'
+          msg: "use log/slog in library code"
+        - pattern: '^log\.(Print|Fatal|Panic)'
+          msg: "use log/slog and return errors"
+        - pattern: '^http\.DefaultClient$'
+          msg: "build an http.Client with timeouts"
+    depguard:
+      rules:
+        core:
+          list-mode: strict
+          files: ["**/core/**/*.go"]
+          allow: [$gostd]
+        ports:
+          files: ["**/store/*.go", "**/cache/*.go", "**/objectstore/*.go", "**/bus/*.go", "!$test"]
+          deny:
+            - pkg: github.com/CePseudoBE/gemel/internal
+              desc: "ports must not depend on implementations"
+        adapters-isolated:
+          files: ["**/internal/store/**", "**/internal/cache/**", "**/internal/objectstore/**", "**/internal/bus/**"]
+          deny:
+            - pkg: github.com/CePseudoBE/gemel/internal/api
+              desc: "adapters must not import api"
+            - pkg: github.com/CePseudoBE/gemel/internal/ingest
+              desc: "adapters must not import ingest"
+            - pkg: github.com/CePseudoBE/gemel/internal/process
+              desc: "adapters must not import process"
+            - pkg: github.com/CePseudoBE/gemel/internal/auth
+              desc: "adapters must not import auth"
+        services-use-ports:
+          files: ["**/internal/api/**", "**/internal/ingest/**", "**/internal/process/**", "**/internal/auth/**"]
+          deny:
+            - pkg: github.com/CePseudoBE/gemel/internal/store/
+              desc: "depend on the store port, not an adapter"
+            - pkg: github.com/CePseudoBE/gemel/internal/cache/
+              desc: "depend on the cache port, not an adapter"
+            - pkg: github.com/CePseudoBE/gemel/internal/objectstore/
+              desc: "depend on the objectstore port, not an adapter"
+            - pkg: github.com/CePseudoBE/gemel/internal/bus/
+              desc: "depend on the bus port, not an adapter"
+        everywhere:
+          files: [$all]
+          deny:
+            - pkg: io/ioutil
+              desc: "deprecated; use io and os"
+            - pkg: math/rand$
+              desc: "use math/rand/v2 or crypto/rand"
+            - pkg: github.com/pkg/errors
+              desc: "use fmt.Errorf with %w"
+
+  exclusions:
+    generated: lax
+    presets: [comments, std-error-handling]
+    rules:
+      - path: _test\.go
+        linters: [gosec, gocognit, unparam, noctx]
+      - path: ^cmd/
+        linters: [forbidigo]
+
+formatters:
+  enable: [gofumpt, goimports]
+  settings:
+    goimports:
+      local-prefixes: [github.com/CePseudoBE/gemel]
