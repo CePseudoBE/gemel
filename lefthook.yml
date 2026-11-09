@@ -1,6 +1,6 @@
 assert_lefthook_installed: true
 
-# Keep run lines on one line without quotes: lefthook on Windows splits them. Put logic in scripts/.
+# Local hooks stay instant; lint and tests run in CI. Keep run lines on one line without quotes (lefthook on Windows).
 pre-commit:
   parallel: true
   jobs:
@@ -15,10 +15,3 @@ commit-msg:
   jobs:
     - name: signoff
       run: bash scripts/check-commit-msg.sh {1}
-
-pre-push:
-  jobs:
-    - name: lint
-      run: golangci-lint run ./...
-    - name: tests
-      run: go test -short -count=1 ./...
