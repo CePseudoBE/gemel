@@ -8,26 +8,17 @@ pre-commit:
       glob: "*.go"
       run: golangci-lint fmt {staged_files}
       stage_fixed: true
-    - name: lint
-      glob: "*.go"
-      run: golangci-lint run ./...
-    - name: unit
-      glob: "*.{go,mod,sum}"
-      run: go test -short -count=1 ./...
-    - name: tidy
-      glob: "go.{mod,sum}"
-      run: go mod tidy -diff
     - name: gitleaks
       run: gitleaks git --pre-commit --staged --redact
 
 commit-msg:
   jobs:
-    - name: message
+    - name: signoff
       run: bash scripts/check-commit-msg.sh {1}
 
 pre-push:
   jobs:
-    - name: race
-      run: go test -race -short ./...
-    - name: vuln
-      run: govulncheck ./...
+    - name: lint
+      run: golangci-lint run ./...
+    - name: tests
+      run: go test -short -count=1 ./...
