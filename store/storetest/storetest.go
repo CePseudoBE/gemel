@@ -1,0 +1,231 @@
+// Package storetest is the contract suite every store adapter must pass.
+package storetest
+
+import (
+	"errors"
+	"maps"
+	"testing"
+	"time"
+
+	"github.com/CePseudoBE/gemel/core"
+	"github.com/CePseudoBE/gemel/store"
+)
+
+// Whole seconds in UTC so adapters with coarser time precision still compare equal.
+var t0 = time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+
+type contract struct {
+	newStore func(t *testing.T) store.EntityStore
+}
+
+// RunEntityStore checks that the stores built by newStore follow the EntityStore contract.
+func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore) {
+	t.Helper()
+	c := contract{newStore: newStore}
+	t.Run("get missing entity", c.getMissing)
+	t.Run("create then get", c.createThenGet)
+	t.Run("create existing entity", c.createExisting)
+	t.Run("apply one change", c.applyOne)
+	t.Run("apply adds new property", c.applyNewProperty)
+	t.Run("apply batch in order", c.applyBatch)
+	t.Run("entities are kept apart", c.entitiesKeptApart)
+	t.Run("apply on missing entity", c.applyMissing)
+	t.Run("invalid change rejects the whole batch", c.invalidBatch)
+	t.Run("missing entity rejects the whole batch", c.missingBatch)
+	t.Run("create stores a copy", c.createCopies)
+	t.Run("get returns a copy", c.getCopies)
+}
+
+func (c contract) getMissing(t *testing.T) {
+	s := c.newStore(t)
+	_, err := s.Get(t.Context(), mustParseID(t, "urn:ngsi-ld:Room:missing"))
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Get() error = %v, want ErrNotFound", err)
+	}
+}
+
+func (c contract) createThenGet(t *testing.T) {
+	s, room := c.newRoom(t)
+	got := mustGet(t, s, room.ID)
+	if got.ID != room.ID {
+		t.Errorf("ID = %v, want %v", got.ID, room.ID)
+	}
+	assertProperties(t, got, room.Properties)
+}
+
+func (c contract) createExisting(t *testing.T) {
+	s, room := c.newRoom(t)
+	err := s.Create(t.Context(), room)
+	if !errors.Is(err, store.ErrAlreadyExists) {
+		t.Errorf("Create() error = %v, want ErrAlreadyExists", err)
+	}
+}
+
+func (c contract) applyOne(t *testing.T) {
+	stored := property(400, "ppm", t0)
+	newer := property(500, "ppb", t0.Add(time.Minute))
+	tests := []struct {
+		name    string
+		change  core.Property
+		wantCO2 core.Property
+	}{
+		{name: "newer replaces", change: newer, wantCO2: newer},
+		{name: "older ignored", change: property(500, "ppb", t0.Add(-time.Minute)), wantCO2: stored},
+		{name: "same time ignored", change: property(500, "ppb", t0), wantCO2: stored},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, room := c.newRoom(t)
+			mustApply(t, s, core.Change{EntityID: room.ID, Name: "co2", Property: tt.change})
+			want := maps.Clone(room.Properties)
+			want["co2"] = tt.wantCO2
+			assertProperties(t, mustGet(t, s, room.ID), want)
+		})
+	}
+}
+
+func (c contract) applyNewProperty(t *testing.T) {
+	s, room := c.newRoom(t)
+	humidity := property(40, "percent", t0)
+	mustApply(t, s, core.Change{EntityID: room.ID, Name: "humidity", Property: humidity})
+	want := maps.Clone(room.Properties)
+	want["humidity"] = humidity
+	assertProperties(t, mustGet(t, s, room.ID), want)
+}
+
+func (c contract) applyBatch(t *testing.T) {
+	s, room := c.newRoom(t)
+	co2 := property(500, "ppm", t0.Add(time.Minute))
+	temperature := property(22, "celsius", t0.Add(time.Minute))
+	mustApply(t, s,
+		core.Change{EntityID: room.ID, Name: "co2", Property: co2},
+		core.Change{EntityID: room.ID, Name: "temperature", Property: temperature},
+		core.Change{EntityID: room.ID, Name: "co2", Property: property(450, "ppm", t0.Add(30*time.Second))},
+	)
+	want := map[string]core.Property{"co2": co2, "temperature": temperature}
+	assertProperties(t, mustGet(t, s, room.ID), want)
+}
+
+func (c contract) entitiesKeptApart(t *testing.T) {
+	s, room := c.newRoom(t)
+	other := roomEntity(t, "K2.06")
+	if err := s.Create(t.Context(), other); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	mustApply(t, s, core.Change{EntityID: room.ID, Name: "co2", Property: property(500, "ppm", t0.Add(time.Minute))})
+	assertProperties(t, mustGet(t, s, other.ID), other.Properties)
+	_, err := s.Get(t.Context(), mustParseID(t, "urn:ngsi-ld:Room:missing"))
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Get() error = %v, want ErrNotFound", err)
+	}
+}
+
+func (c contract) applyMissing(t *testing.T) {
+	s := c.newStore(t)
+	id := mustParseID(t, "urn:ngsi-ld:Room:missing")
+	change := core.Change{EntityID: id, Name: "co2", Property: property(400, "ppm", t0)}
+	err := s.Apply(t.Context(), []core.Change{change})
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Apply() error = %v, want ErrNotFound", err)
+	}
+}
+
+func (c contract) invalidBatch(t *testing.T) {
+	s, room := c.newRoom(t)
+	valid := core.Change{EntityID: room.ID, Name: "co2", Property: property(500, "ppm", t0.Add(time.Minute))}
+	invalid := core.Change{EntityID: room.ID, Name: "", Property: property(1, "ppm", t0.Add(time.Minute))}
+	err := s.Apply(t.Context(), []core.Change{valid, invalid})
+	if !errors.Is(err, core.ErrInvalidChange) {
+		t.Errorf("Apply() error = %v, want ErrInvalidChange", err)
+	}
+	assertProperties(t, mustGet(t, s, room.ID), room.Properties)
+}
+
+func (c contract) missingBatch(t *testing.T) {
+	s, room := c.newRoom(t)
+	newer := property(500, "ppm", t0.Add(time.Minute))
+	valid := core.Change{EntityID: room.ID, Name: "co2", Property: newer}
+	missing := core.Change{EntityID: mustParseID(t, "urn:ngsi-ld:Room:missing"), Name: "co2", Property: newer}
+	err := s.Apply(t.Context(), []core.Change{valid, missing})
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Apply() error = %v, want ErrNotFound", err)
+	}
+	assertProperties(t, mustGet(t, s, room.ID), room.Properties)
+}
+
+func (c contract) createCopies(t *testing.T) {
+	s, room := c.newRoom(t)
+	want := maps.Clone(room.Properties)
+	room.Properties["co2"] = property(999, "ppm", t0.Add(time.Hour))
+	delete(room.Properties, "temperature")
+	assertProperties(t, mustGet(t, s, room.ID), want)
+}
+
+func (c contract) getCopies(t *testing.T) {
+	s, room := c.newRoom(t)
+	got := mustGet(t, s, room.ID)
+	got.Properties["co2"] = property(999, "ppm", t0.Add(time.Hour))
+	delete(got.Properties, "temperature")
+	assertProperties(t, mustGet(t, s, room.ID), room.Properties)
+}
+
+func (c contract) newRoom(t *testing.T) (store.EntityStore, core.Entity) {
+	t.Helper()
+	s := c.newStore(t)
+	room := roomEntity(t, "K2.05")
+	if err := s.Create(t.Context(), room); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	return s, room
+}
+
+func roomEntity(t *testing.T, local string) core.Entity {
+	t.Helper()
+	return core.Entity{
+		ID: mustParseID(t, "urn:ngsi-ld:Room:"+local),
+		Properties: map[string]core.Property{
+			"co2":         property(400, "ppm", t0),
+			"temperature": property(21.5, "celsius", t0),
+		},
+	}
+}
+
+func property(value float64, unit string, at time.Time) core.Property {
+	return core.Property{Value: core.NumberValue(value), Unit: unit, ObservedAt: at}
+}
+
+func sameProperty(a, b core.Property) bool {
+	return a.Value == b.Value && a.Unit == b.Unit && a.ObservedAt.Equal(b.ObservedAt)
+}
+
+func mustParseID(t *testing.T, s string) core.EntityID {
+	t.Helper()
+	id, err := core.ParseEntityID(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func mustGet(t *testing.T, s store.EntityStore, id core.EntityID) core.Entity {
+	t.Helper()
+	e, err := s.Get(t.Context(), id)
+	if err != nil {
+		t.Fatalf("Get(%v) error = %v", id, err)
+	}
+	return e
+}
+
+func mustApply(t *testing.T, s store.EntityStore, changes ...core.Change) {
+	t.Helper()
+	if err := s.Apply(t.Context(), changes); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+}
+
+func assertProperties(t *testing.T, got core.Entity, want map[string]core.Property) {
+	t.Helper()
+	if !maps.EqualFunc(got.Properties, want, sameProperty) {
+		t.Errorf("Properties = %v, want %v", got.Properties, want)
+	}
+}

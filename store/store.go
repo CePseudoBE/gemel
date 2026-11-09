@@ -1,0 +1,26 @@
+// Package store defines the persistence ports for entities.
+package store
+
+import (
+	"context"
+	"errors"
+
+	"github.com/CePseudoBE/gemel/core"
+)
+
+var (
+	// ErrNotFound reports an entity that does not exist in the store.
+	ErrNotFound = errors.New("entity not found")
+	// ErrAlreadyExists reports a Create for an entity ID that is already stored.
+	ErrAlreadyExists = errors.New("entity already exists")
+)
+
+// EntityStore keeps entities and their current property values and never shares maps with callers.
+type EntityStore interface {
+	// Get returns the entity with id, or an error wrapping ErrNotFound.
+	Get(ctx context.Context, id core.EntityID) (core.Entity, error)
+	// Create stores a new entity, or returns an error wrapping ErrAlreadyExists.
+	Create(ctx context.Context, e core.Entity) error
+	// Apply applies changes in order with core.Apply semantics, all or none; an unknown entity fails with ErrNotFound.
+	Apply(ctx context.Context, changes []core.Change) error
+}
