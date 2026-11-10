@@ -3,7 +3,9 @@ package storetest
 
 import (
 	"errors"
+	"fmt"
 	"maps"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +36,7 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("missing entity rejects the whole batch", c.missingBatch)
 	t.Run("create stores a copy", c.createCopies)
 	t.Run("get returns a copy", c.getCopies)
+	t.Run("concurrent calls", c.concurrentCalls)
 }
 
 func (c contract) getMissing(t *testing.T) {
@@ -167,6 +170,35 @@ func (c contract) getCopies(t *testing.T) {
 	got.Properties["co2"] = property(999, "ppm", t0.Add(time.Hour))
 	delete(got.Properties, "temperature")
 	assertProperties(t, mustGet(t, s, room.ID), room.Properties)
+}
+
+func (c contract) concurrentCalls(t *testing.T) {
+	const workers = 8
+	s, room := c.newRoom(t)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			other := roomEntity(t, fmt.Sprintf("worker-%d", i))
+			if err := s.Create(t.Context(), other); err != nil {
+				t.Errorf("Create(%v) error = %v", other.ID, err)
+			}
+			change := core.Change{EntityID: room.ID, Name: "co2", Property: property(float64(500+i), "ppm", t0.Add(time.Duration(i+1)*time.Minute))}
+			if err := s.Apply(t.Context(), []core.Change{change}); err != nil {
+				t.Errorf("Apply() error = %v", err)
+			}
+			if _, err := s.Get(t.Context(), room.ID); err != nil {
+				t.Errorf("Get() error = %v", err)
+			}
+		})
+	}
+	wg.Wait()
+
+	want := maps.Clone(room.Properties)
+	want["co2"] = property(500+workers-1, "ppm", t0.Add(workers*time.Minute))
+	assertProperties(t, mustGet(t, s, room.ID), want)
+	for i := range workers {
+		mustGet(t, s, mustParseID(t, fmt.Sprintf("urn:ngsi-ld:Room:worker-%d", i)))
+	}
 }
 
 func (c contract) newRoom(t *testing.T) (store.EntityStore, core.Entity) {
