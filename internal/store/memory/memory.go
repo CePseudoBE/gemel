@@ -1,0 +1,70 @@
+// Package memory is an in-process EntityStore for tests.
+package memory
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"sync"
+
+	"github.com/CePseudoBE/gemel/core"
+	"github.com/CePseudoBE/gemel/store"
+)
+
+// Store is an EntityStore that keeps entities in a map; it is safe for concurrent use.
+type Store struct {
+	mu       sync.RWMutex
+	entities map[core.EntityID]core.Entity
+}
+
+// New returns an empty Store.
+func New() *Store {
+	return &Store{entities: make(map[core.EntityID]core.Entity)}
+}
+
+// Get returns a copy of the entity with id.
+func (s *Store) Get(_ context.Context, id core.EntityID) (core.Entity, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	e, ok := s.entities[id]
+	if !ok {
+		return core.Entity{}, fmt.Errorf("%w: %s", store.ErrNotFound, id)
+	}
+	e.Properties = maps.Clone(e.Properties)
+	return e, nil
+}
+
+// Create stores a copy of e.
+func (s *Store) Create(_ context.Context, e core.Entity) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.entities[e.ID]; ok {
+		return fmt.Errorf("%w: %s", store.ErrAlreadyExists, e.ID)
+	}
+	e.Properties = maps.Clone(e.Properties)
+	s.entities[e.ID] = e
+	return nil
+}
+
+// Apply applies changes in order and stores the result only if every change succeeds.
+func (s *Store) Apply(_ context.Context, changes []core.Change) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	updated := make(map[core.EntityID]core.Entity)
+	for _, c := range changes {
+		e, ok := updated[c.EntityID]
+		if !ok {
+			e, ok = s.entities[c.EntityID]
+		}
+		if !ok {
+			return fmt.Errorf("%w: %s", store.ErrNotFound, c.EntityID)
+		}
+		applied, err := core.Apply(e, c)
+		if err != nil {
+			return fmt.Errorf("apply %s: %w", c.EntityID, err)
+		}
+		updated[c.EntityID] = applied
+	}
+	maps.Copy(s.entities, updated)
+	return nil
+}

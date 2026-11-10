@@ -1,0 +1,15 @@
+package memory_test
+
+import (
+	"testing"
+
+	"github.com/CePseudoBE/gemel/internal/store/memory"
+	"github.com/CePseudoBE/gemel/store"
+	"github.com/CePseudoBE/gemel/store/storetest"
+)
+
+func TestEntityStore(t *testing.T) {
+	storetest.RunEntityStore(t, func(*testing.T) store.EntityStore {
+		return memory.New()
+	})
+}
