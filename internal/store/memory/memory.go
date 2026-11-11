@@ -36,6 +36,9 @@ func (s *Store) Get(_ context.Context, id core.EntityID) (core.Entity, error) {
 
 // Create stores a copy of e.
 func (s *Store) Create(_ context.Context, e core.Entity) error {
+	if err := core.ValidateEntity(e); err != nil {
+		return fmt.Errorf("create %s: %w", e.ID, err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.entities[e.ID]; ok {

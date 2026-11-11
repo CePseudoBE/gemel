@@ -1,0 +1,244 @@
+// Package sqlite is an EntityStore backed by SQLite through a pure-Go driver.
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/CePseudoBE/gemel/core"
+	"github.com/CePseudoBE/gemel/store"
+
+	_ "modernc.org/sqlite" // registers the "sqlite" driver
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS entities (
+	id         TEXT PRIMARY KEY,
+	type       TEXT NOT NULL,
+	place      TEXT,
+	updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS series (
+	id        INTEGER PRIMARY KEY,
+	entity_id TEXT NOT NULL REFERENCES entities (id),
+	property  TEXT NOT NULL,
+	unit      TEXT NOT NULL,
+	UNIQUE (entity_id, property)
+);
+CREATE TABLE IF NOT EXISTS latest (
+	series_id   INTEGER PRIMARY KEY REFERENCES series (id),
+	observed_at INTEGER NOT NULL,
+	value_num   REAL,
+	value_json  TEXT
+);
+CREATE TABLE IF NOT EXISTS history (
+	series_id   INTEGER NOT NULL REFERENCES series (id),
+	observed_at INTEGER NOT NULL,
+	value_num   REAL,
+	value_json  TEXT,
+	PRIMARY KEY (series_id, observed_at)
+);
+`
+
+// Store is an EntityStore that keeps entities in a SQLite database; it is safe for concurrent use.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens the SQLite database at dsn with foreign keys enforced and creates the tables it needs.
+func Open(ctx context.Context, dsn string) (*Store, error) {
+	separator := "?"
+	if strings.Contains(dsn, "?") {
+		separator = "&"
+	}
+	// foreign_keys is per connection, so it goes in the DSN, which the driver applies to every new connection.
+	db, err := sql.Open("sqlite", dsn+separator+"_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// Each connection to ":memory:" is a separate database, and SQLite allows one writer anyway.
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		return nil, errors.Join(fmt.Errorf("create schema: %w", err), db.Close())
+	}
+	return &Store{db: db}, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+// Get returns the entity with id and the current value of each property.
+func (s *Store) Get(ctx context.Context, id core.EntityID) (core.Entity, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return core.Entity{}, fmt.Errorf("begin: %w", err)
+	}
+	defer rollback(tx)
+	if err := requireEntity(ctx, tx, id); err != nil {
+		return core.Entity{}, err
+	}
+	properties, err := readProperties(ctx, tx, id)
+	if err != nil {
+		return core.Entity{}, err
+	}
+	return core.Entity{ID: id, Properties: properties}, nil
+}
+
+// Create stores e and its properties.
+func (s *Store) Create(ctx context.Context, e core.Entity) error {
+	if err := core.ValidateEntity(e); err != nil {
+		return fmt.Errorf("create %s: %w", e.ID, err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer rollback(tx)
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO entities (id, type) VALUES (?, ?) ON CONFLICT (id) DO NOTHING`,
+		e.ID.String(), e.ID.Type())
+	if err != nil {
+		return fmt.Errorf("insert entity %s: %w", e.ID, err)
+	}
+	inserted, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("insert entity %s: %w", e.ID, err)
+	}
+	if inserted == 0 {
+		return fmt.Errorf("%w: %s", store.ErrAlreadyExists, e.ID)
+	}
+	for name, p := range e.Properties {
+		if err := writeLatest(ctx, tx, e.ID, name, p); err != nil {
+			return err
+		}
+	}
+	return commit(tx)
+}
+
+// Apply applies changes in order in one transaction and stores nothing if any change fails.
+func (s *Store) Apply(ctx context.Context, changes []core.Change) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer rollback(tx)
+	for _, c := range changes {
+		if err := requireEntity(ctx, tx, c.EntityID); err != nil {
+			return err
+		}
+		// Applying to an empty entity runs only core's change validation; the late-data rule lives in writeLatest.
+		if _, err := core.Apply(core.Entity{ID: c.EntityID}, c); err != nil {
+			return fmt.Errorf("apply %s: %w", c.EntityID, err)
+		}
+		if err := writeLatest(ctx, tx, c.EntityID, c.Name, c.Property); err != nil {
+			return err
+		}
+	}
+	return commit(tx)
+}
+
+func requireEntity(ctx context.Context, tx *sql.Tx, id core.EntityID) error {
+	var found int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM entities WHERE id = ?`, id.String()).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: %s", store.ErrNotFound, id)
+	}
+	if err != nil {
+		return fmt.Errorf("find entity %s: %w", id, err)
+	}
+	return nil
+}
+
+func readProperties(ctx context.Context, tx *sql.Tx, id core.EntityID) (map[string]core.Property, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT s.property, s.unit, l.observed_at, l.value_num
+		FROM series s JOIN latest l ON l.series_id = s.id
+		WHERE s.entity_id = ?`, id.String())
+	if err != nil {
+		return nil, fmt.Errorf("read properties of %s: %w", id, err)
+	}
+	defer rows.Close()
+	properties := make(map[string]core.Property)
+	for rows.Next() {
+		var (
+			name, unit string
+			observedAt int64
+			number     sql.NullFloat64
+		)
+		if err := rows.Scan(&name, &unit, &observedAt, &number); err != nil {
+			return nil, fmt.Errorf("read properties of %s: %w", id, err)
+		}
+		p := core.Property{Unit: unit, ObservedAt: time.Unix(0, observedAt).UTC()}
+		if number.Valid {
+			p.Value = core.NumberValue(number.Float64)
+		}
+		properties[name] = p
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read properties of %s: %w", id, err)
+	}
+	return properties, nil
+}
+
+func writeLatest(ctx context.Context, tx *sql.Tx, id core.EntityID, name string, p core.Property) error {
+	number, isNumber := p.Value.Number()
+	seriesID, err := ensureSeries(ctx, tx, id, name, p.Unit)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO latest (series_id, observed_at, value_num) VALUES (?, ?, ?)
+		ON CONFLICT (series_id) DO UPDATE
+		SET observed_at = excluded.observed_at, value_num = excluded.value_num, value_json = excluded.value_json
+		WHERE excluded.observed_at > latest.observed_at`,
+		seriesID, p.ObservedAt.UnixNano(), sql.NullFloat64{Float64: number, Valid: isNumber})
+	if err != nil {
+		return fmt.Errorf("write %s of %s: %w", name, id, err)
+	}
+	written, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("write %s of %s: %w", name, id, err)
+	}
+	if written == 0 {
+		return nil
+	}
+	// The unit belongs to the current value, so a late reading must not change it.
+	if _, err := tx.ExecContext(ctx, `UPDATE series SET unit = ? WHERE id = ?`, p.Unit, seriesID); err != nil {
+		return fmt.Errorf("write unit of %s of %s: %w", name, id, err)
+	}
+	return nil
+}
+
+func ensureSeries(ctx context.Context, tx *sql.Tx, id core.EntityID, name, unit string) (int64, error) {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO series (entity_id, property, unit) VALUES (?, ?, ?) ON CONFLICT (entity_id, property) DO NOTHING`,
+		id.String(), name, unit)
+	if err != nil {
+		return 0, fmt.Errorf("insert series %s of %s: %w", name, id, err)
+	}
+	var seriesID int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT id FROM series WHERE entity_id = ? AND property = ?`, id.String(), name).Scan(&seriesID)
+	if err != nil {
+		return 0, fmt.Errorf("find series %s of %s: %w", name, id, err)
+	}
+	return seriesID, nil
+}
+
+func commit(tx *sql.Tx) error {
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+// rollback is deferred after every BeginTx; after a commit it is a no-op that returns sql.ErrTxDone.
+func rollback(tx *sql.Tx) {
+	_ = tx.Rollback()
+}

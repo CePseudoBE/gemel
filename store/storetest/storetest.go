@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("get missing entity", c.getMissing)
 	t.Run("create then get", c.createThenGet)
 	t.Run("create existing entity", c.createExisting)
+	t.Run("create rejects an entity with an invalid property", c.createInvalid)
 	t.Run("apply one change", c.applyOne)
 	t.Run("apply adds new property", c.applyNewProperty)
 	t.Run("apply batch in order", c.applyBatch)
@@ -34,6 +36,7 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("apply on missing entity", c.applyMissing)
 	t.Run("invalid change rejects the whole batch", c.invalidBatch)
 	t.Run("missing entity rejects the whole batch", c.missingBatch)
+	t.Run("apply rejects values a store cannot keep", c.applyUnstorable)
 	t.Run("create stores a copy", c.createCopies)
 	t.Run("get returns a copy", c.getCopies)
 	t.Run("concurrent calls", c.concurrentCalls)
@@ -61,6 +64,33 @@ func (c contract) createExisting(t *testing.T) {
 	err := s.Create(t.Context(), room)
 	if !errors.Is(err, store.ErrAlreadyExists) {
 		t.Errorf("Create() error = %v, want ErrAlreadyExists", err)
+	}
+}
+
+func (c contract) createInvalid(t *testing.T) {
+	tests := []struct {
+		name     string
+		property core.Property
+	}{
+		{name: "NaN", property: property(math.NaN(), "ppm", t0)},
+		{name: "infinity", property: property(math.Inf(1), "ppm", t0)},
+		{name: "out-of-range time", property: property(400, "ppm", time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC))},
+		{name: "empty value", property: core.Property{Unit: "ppm", ObservedAt: t0}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := c.newStore(t)
+			room := roomEntity(t, "K2.05")
+			room.Properties["co2"] = tt.property
+			err := s.Create(t.Context(), room)
+			if !errors.Is(err, core.ErrInvalidChange) {
+				t.Errorf("Create() error = %v, want ErrInvalidChange", err)
+			}
+			_, err = s.Get(t.Context(), room.ID)
+			if !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("Get() error = %v, want ErrNotFound", err)
+			}
+		})
 	}
 }
 
@@ -154,6 +184,29 @@ func (c contract) missingBatch(t *testing.T) {
 		t.Errorf("Apply() error = %v, want ErrNotFound", err)
 	}
 	assertProperties(t, mustGet(t, s, room.ID), room.Properties)
+}
+
+func (c contract) applyUnstorable(t *testing.T) {
+	tests := []struct {
+		name     string
+		property core.Property
+	}{
+		{name: "NaN", property: property(math.NaN(), "ppm", t0.Add(time.Minute))},
+		{name: "positive infinity", property: property(math.Inf(1), "ppm", t0.Add(time.Minute))},
+		{name: "negative infinity", property: property(math.Inf(-1), "ppm", t0.Add(time.Minute))},
+		{name: "before 1678", property: property(500, "ppm", time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC))},
+		{name: "after 2262", property: property(500, "ppm", time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, room := c.newRoom(t)
+			err := s.Apply(t.Context(), []core.Change{{EntityID: room.ID, Name: "co2", Property: tt.property}})
+			if !errors.Is(err, core.ErrInvalidChange) {
+				t.Errorf("Apply() error = %v, want ErrInvalidChange", err)
+			}
+			assertProperties(t, mustGet(t, s, room.ID), room.Properties)
+		})
+	}
 }
 
 func (c contract) createCopies(t *testing.T) {

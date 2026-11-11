@@ -3,6 +3,7 @@ package core_test
 import (
 	"errors"
 	"maps"
+	"math"
 	"testing"
 	"time"
 
@@ -105,6 +106,36 @@ func TestApply(t *testing.T) {
 			change:  core.Change{EntityID: room, Name: "co2", Property: core.Property{Unit: "ppm", ObservedAt: t0}},
 			wantErr: core.ErrEmptyValue,
 		},
+		{
+			name:    "NaN value",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: room, Name: "co2", Property: property(math.NaN(), "ppm", t0)},
+			wantErr: core.ErrNonFiniteValue,
+		},
+		{
+			name:    "positive infinity",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: room, Name: "co2", Property: property(math.Inf(1), "ppm", t0)},
+			wantErr: core.ErrNonFiniteValue,
+		},
+		{
+			name:    "negative infinity",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: room, Name: "co2", Property: property(math.Inf(-1), "ppm", t0)},
+			wantErr: core.ErrNonFiniteValue,
+		},
+		{
+			name:    "observedAt before 1678",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: room, Name: "co2", Property: property(400, "ppm", time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC))},
+			wantErr: core.ErrObservedAtOutOfRange,
+		},
+		{
+			name:    "observedAt after 2262",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: room, Name: "co2", Property: property(400, "ppm", time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC))},
+			wantErr: core.ErrObservedAtOutOfRange,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -158,6 +189,71 @@ func TestApplyDoesNotMutateInput(t *testing.T) {
 			}
 			if !samePropertyValue(entity.Properties["co2"], original) {
 				t.Errorf("input mutated: %v, want %v", entity.Properties["co2"], original)
+			}
+		})
+	}
+}
+
+func TestValidateEntity(t *testing.T) {
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	valid := core.Property{Value: core.NumberValue(400), Unit: "ppm", ObservedAt: t0}
+	withCO2 := func(p core.Property) core.Entity {
+		return core.Entity{ID: room, Properties: map[string]core.Property{"temperature": valid, "co2": p}}
+	}
+
+	tests := []struct {
+		name    string
+		entity  core.Entity
+		wantErr error
+	}{
+		{name: "valid properties", entity: withCO2(valid)},
+		{name: "no properties", entity: core.Entity{ID: room}},
+		{
+			name:    "empty property name",
+			entity:  core.Entity{ID: room, Properties: map[string]core.Property{"": valid}},
+			wantErr: core.ErrEmptyName,
+		},
+		{
+			name:    "zero observedAt",
+			entity:  withCO2(core.Property{Value: core.NumberValue(400), Unit: "ppm"}),
+			wantErr: core.ErrZeroObservedAt,
+		},
+		{
+			name:    "empty value",
+			entity:  withCO2(core.Property{Unit: "ppm", ObservedAt: t0}),
+			wantErr: core.ErrEmptyValue,
+		},
+		{
+			name:    "NaN value",
+			entity:  withCO2(core.Property{Value: core.NumberValue(math.NaN()), Unit: "ppm", ObservedAt: t0}),
+			wantErr: core.ErrNonFiniteValue,
+		},
+		{
+			name:    "infinite value",
+			entity:  withCO2(core.Property{Value: core.NumberValue(math.Inf(1)), Unit: "ppm", ObservedAt: t0}),
+			wantErr: core.ErrNonFiniteValue,
+		},
+		{
+			name:    "observedAt out of range",
+			entity:  withCO2(core.Property{Value: core.NumberValue(400), Unit: "ppm", ObservedAt: time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)}),
+			wantErr: core.ErrObservedAtOutOfRange,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := core.ValidateEntity(tt.entity)
+			if tt.wantErr == nil {
+				if err != nil {
+					t.Errorf("ValidateEntity() error = %v, want nil", err)
+				}
+				return
+			}
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("ValidateEntity() error = %v, want %v", err, tt.wantErr)
+			}
+			if !errors.Is(err, core.ErrInvalidChange) {
+				t.Errorf("ValidateEntity() error = %v, want ErrInvalidChange", err)
 			}
 		})
 	}
