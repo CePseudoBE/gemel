@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 const entityIDPrefix = "urn:ngsi-ld:"
@@ -22,7 +20,7 @@ type EntityID struct {
 
 // ParseEntityID parses an ID of the form urn:ngsi-ld:<Type>:<id>.
 func ParseEntityID(s string) (EntityID, error) {
-	if !utf8.ValidString(s) || strings.ContainsFunc(s, isSpaceOrControl) {
+	if strings.ContainsFunc(s, isNotURNChar) {
 		return EntityID{}, fmt.Errorf("%w: %q contains invalid characters", ErrInvalidEntityID, s)
 	}
 	if len(s) < len(entityIDPrefix) || !strings.EqualFold(s[:len(entityIDPrefix)], entityIDPrefix) {
@@ -35,8 +33,10 @@ func ParseEntityID(s string) (EntityID, error) {
 	return EntityID{typ: typ, local: local}, nil
 }
 
-func isSpaceOrControl(r rune) bool {
-	return unicode.IsSpace(r) || unicode.IsControl(r)
+// isNotURNChar allows the RFC 8141 name characters except "%", since percent-encoding is not decoded.
+func isNotURNChar(r rune) bool {
+	isAlphaNum := 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9'
+	return !isAlphaNum && !strings.ContainsRune("-._~!$&'()*+,;=:@/", r)
 }
 
 // Type returns the entity type encoded in the ID.

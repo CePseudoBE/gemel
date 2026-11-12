@@ -31,6 +31,17 @@ func TestParseEntityID(t *testing.T) {
 		{name: "trailing tab", input: "urn:ngsi-ld:Room:K2\t", wantErr: true},
 		{name: "control char", input: "urn:ngsi-ld:Room:K2\x00", wantErr: true},
 		{name: "invalid utf8", input: "urn:ngsi-ld:Room:\xff", wantErr: true},
+		{name: "urn sub-delims in id", input: "urn:ngsi-ld:Room:a-b_c.d~e!$&'()*+,;=@/f", wantString: "urn:ngsi-ld:Room:a-b_c.d~e!$&'()*+,;=@/f", wantType: "Room"},
+		{name: "non-ascii letter", input: "urn:ngsi-ld:Room:Salle-é", wantErr: true},
+		{name: "non-ascii type", input: "urn:ngsi-ld:Pièce:K2", wantErr: true},
+		{name: "zero-width space", input: "urn:ngsi-ld:Room:K2" + string(rune(0x200b)), wantErr: true},
+		{name: "right-to-left override", input: "urn:ngsi-ld:Room:" + string(rune(0x202e)) + "K2", wantErr: true},
+		{name: "byte order mark", input: "urn:ngsi-ld:" + string(rune(0xfeff)) + "Room:K2", wantErr: true},
+		{name: "query character", input: "urn:ngsi-ld:Room:K2?x", wantErr: true},
+		{name: "fragment character", input: "urn:ngsi-ld:Room:K2#x", wantErr: true},
+		{name: "percent sign", input: "urn:ngsi-ld:Room:K2%20", wantErr: true},
+		{name: "angle bracket", input: "urn:ngsi-ld:Room:<K2>", wantErr: true},
+		{name: "double quote", input: `urn:ngsi-ld:Room:"K2"`, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
