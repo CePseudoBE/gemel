@@ -1,0 +1,127 @@
+package ingest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+
+	"github.com/CePseudoBE/gemel/core"
+	"github.com/CePseudoBE/gemel/store"
+)
+
+const (
+	maxPayloadBytes         = 64 << 10
+	connectTimeout          = 10 * time.Second
+	disconnectQuiesceMillis = 250
+	defaultApplyTimeout     = 5 * time.Second
+	// subscriptionRefused is the MQTT 3.1.1 SUBACK failure code, which paho reports without an error.
+	subscriptionRefused = 0x80
+)
+
+// ErrInvalidConfig reports a Config with a missing or invalid field.
+var ErrInvalidConfig = errors.New("invalid ingest config")
+
+// Config holds what Run needs to feed MQTT readings into a store.
+type Config struct {
+	BrokerURL string
+	// Mappings maps each exact MQTT topic to the mapping of its payloads.
+	Mappings map[string]Mapping
+	Store    store.EntityStore
+	Now      func() time.Time
+	Logger   *slog.Logger
+	// ApplyTimeout bounds each store write; zero means 5 seconds.
+	ApplyTimeout time.Duration
+}
+
+func (cfg Config) validate() error {
+	switch {
+	case len(cfg.Mappings) == 0:
+		return fmt.Errorf("%w: no mappings", ErrInvalidConfig)
+	case cfg.Store == nil:
+		return fmt.Errorf("%w: no store", ErrInvalidConfig)
+	case cfg.Now == nil:
+		return fmt.Errorf("%w: no clock", ErrInvalidConfig)
+	case cfg.Logger == nil:
+		return fmt.Errorf("%w: no logger", ErrInvalidConfig)
+	case cfg.ApplyTimeout < 0:
+		return fmt.Errorf("%w: negative apply timeout", ErrInvalidConfig)
+	}
+	return nil
+}
+
+// Run subscribes to every mapped topic and applies each reading until ctx is cancelled.
+func Run(ctx context.Context, cfg Config) error {
+	if err := cfg.validate(); err != nil {
+		return err
+	}
+	if cfg.ApplyTimeout == 0 {
+		cfg.ApplyTimeout = defaultApplyTimeout
+	}
+	options := mqtt.NewClientOptions().
+		AddBroker(cfg.BrokerURL).
+		SetCleanSession(true).
+		SetAutoReconnect(true).
+		SetConnectTimeout(connectTimeout).
+		SetOnConnectHandler(func(client mqtt.Client) { subscribe(ctx, client, cfg) })
+	client := mqtt.NewClient(options)
+	token := client.Connect()
+	select {
+	case <-token.Done():
+	case <-ctx.Done():
+		client.Disconnect(disconnectQuiesceMillis)
+		return nil
+	}
+	if err := token.Error(); err != nil {
+		return fmt.Errorf("connect to MQTT broker %s: %w", cfg.BrokerURL, err)
+	}
+	<-ctx.Done()
+	client.Disconnect(disconnectQuiesceMillis)
+	return nil
+}
+
+// subscribe runs on every connection because a clean session drops subscriptions on reconnect.
+func subscribe(ctx context.Context, client mqtt.Client, cfg Config) {
+	for topic, mapping := range cfg.Mappings {
+		token := client.Subscribe(topic, 1, func(_ mqtt.Client, message mqtt.Message) {
+			handle(ctx, cfg, mapping, topic, message.Payload())
+		})
+		token.Wait()
+		if err := token.Error(); err != nil {
+			cfg.Logger.ErrorContext(ctx, "subscribe failed", "topic", topic, "err", err)
+			continue
+		}
+		if result, ok := token.(*mqtt.SubscribeToken); ok && result.Result()[topic] == subscriptionRefused {
+			cfg.Logger.ErrorContext(ctx, "subscription refused by the broker", "topic", topic)
+		}
+	}
+}
+
+func handle(ctx context.Context, cfg Config, mapping Mapping, topic string, payload []byte) {
+	if ctx.Err() != nil {
+		return
+	}
+	logger := cfg.Logger.With("topic", topic)
+	if len(payload) > maxPayloadBytes {
+		logger.WarnContext(ctx, "payload too large, message skipped", "bytes", len(payload))
+		return
+	}
+	change, err := mapping.Change(payload, cfg.Now())
+	if err != nil {
+		logger.WarnContext(ctx, "invalid payload, message skipped", "err", err)
+		return
+	}
+	applyCtx, cancel := context.WithTimeout(ctx, cfg.ApplyTimeout)
+	defer cancel()
+	err = cfg.Store.Apply(applyCtx, []core.Change{change})
+	switch {
+	case err == nil, ctx.Err() != nil:
+	case errors.Is(err, core.ErrInvalidChange), errors.Is(err, store.ErrNotFound):
+		logger.WarnContext(ctx, "change rejected, message skipped", "err", err)
+	default:
+		logger.ErrorContext(ctx, "store failed, message dropped", "err", err)
+	}
+}

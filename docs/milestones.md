@@ -29,6 +29,8 @@ Entities, properties, relationships, places and history, all test-driven.
 ## M2 — Ingestion
 
 Pull, push and MQTT from mapping files; custom Go collectors; idempotency; source status.
+At-least-once MQTT: manual acks with a persistent session and a stable client ID, so a message
+whose store write fails is redelivered; idempotent ingestion makes the redelivery safe.
 
 **Gate:** two real sources (for example SPARC's public API and a weather API) feed the twin
 from config files only.

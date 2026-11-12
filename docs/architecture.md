@@ -195,3 +195,4 @@ Files never pass through the API: it returns signed URLs.
 | Building import | YAML model file; entities link to node names in a glTF file |
 | SQLite driver | `modernc.org/sqlite` (no CGO), so cross-builds stay static |
 | History layout | Long format through a `series` table (see Storage model) |
+| MQTT delivery | QoS 1 covers network loss between broker and Gemel, but each message is acknowledged once handled: a message whose store write fails is logged and dropped, so delivery into the store is at most once (manual acks are planned for M2) |
