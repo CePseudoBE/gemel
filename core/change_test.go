@@ -95,6 +95,24 @@ func TestApply(t *testing.T) {
 			wantErr: core.ErrEmptyName,
 		},
 		{
+			name:    "reserved name id",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: room, Name: "id", Property: property(400, "ppm", t0)},
+			wantErr: core.ErrReservedName,
+		},
+		{
+			name:    "reserved name type",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: room, Name: "type", Property: property(400, "ppm", t0)},
+			wantErr: core.ErrReservedName,
+		},
+		{
+			name:    "reserved name @context",
+			entity:  core.Entity{ID: room},
+			change:  core.Change{EntityID: room, Name: "@context", Property: property(400, "ppm", t0)},
+			wantErr: core.ErrReservedName,
+		},
+		{
 			name:    "zero observedAt",
 			entity:  core.Entity{ID: room},
 			change:  core.Change{EntityID: room, Name: "co2", Property: property(400, "ppm", time.Time{})},
@@ -213,6 +231,11 @@ func TestValidateEntity(t *testing.T) {
 			name:    "empty property name",
 			entity:  core.Entity{ID: room, Properties: map[string]core.Property{"": valid}},
 			wantErr: core.ErrEmptyName,
+		},
+		{
+			name:    "reserved property name",
+			entity:  core.Entity{ID: room, Properties: map[string]core.Property{"type": valid}},
+			wantErr: core.ErrReservedName,
 		},
 		{
 			name:    "zero observedAt",

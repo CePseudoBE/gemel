@@ -16,6 +16,8 @@ var (
 	ErrIDMismatch = fmt.Errorf("%w: entity id mismatch", ErrInvalidChange)
 	// ErrEmptyName reports a change without a property name.
 	ErrEmptyName = fmt.Errorf("%w: empty property name", ErrInvalidChange)
+	// ErrReservedName reports a property named id, type or @context, which NGSI-LD reserves.
+	ErrReservedName = fmt.Errorf("%w: reserved property name", ErrInvalidChange)
 	// ErrZeroObservedAt reports a change without an observation time.
 	ErrZeroObservedAt = fmt.Errorf("%w: zero observation time", ErrInvalidChange)
 	// ErrEmptyValue reports a change without a value.
@@ -51,11 +53,11 @@ func Apply(e Entity, c Change) (Entity, error) {
 }
 
 func validate(e Entity, c Change) error {
-	switch {
-	case c.EntityID != e.ID:
+	if c.EntityID != e.ID {
 		return fmt.Errorf("%w: got %s, want %s", ErrIDMismatch, c.EntityID, e.ID)
-	case c.Name == "":
-		return ErrEmptyName
+	}
+	if err := validateName(c.Name); err != nil {
+		return err
 	}
 	return validateProperty(c.Property)
 }
@@ -63,12 +65,22 @@ func validate(e Entity, c Change) error {
 // ValidateEntity reports the first invalid property of e with the same rules Apply uses for a change.
 func ValidateEntity(e Entity) error {
 	for name, p := range e.Properties {
-		if name == "" {
-			return ErrEmptyName
+		if err := validateName(name); err != nil {
+			return fmt.Errorf("property %q: %w", name, err)
 		}
 		if err := validateProperty(p); err != nil {
 			return fmt.Errorf("property %q: %w", name, err)
 		}
+	}
+	return nil
+}
+
+func validateName(name string) error {
+	switch name {
+	case "":
+		return ErrEmptyName
+	case "id", "type", "@context":
+		return fmt.Errorf("%w: %q", ErrReservedName, name)
 	}
 	return nil
 }

@@ -37,6 +37,7 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("invalid change rejects the whole batch", c.invalidBatch)
 	t.Run("missing entity rejects the whole batch", c.missingBatch)
 	t.Run("apply rejects values a store cannot keep", c.applyUnstorable)
+	t.Run("reserved property names are rejected", c.reservedNames)
 	t.Run("create stores a copy", c.createCopies)
 	t.Run("get returns a copy", c.getCopies)
 	t.Run("concurrent calls", c.concurrentCalls)
@@ -205,6 +206,28 @@ func (c contract) applyUnstorable(t *testing.T) {
 				t.Errorf("Apply() error = %v, want ErrInvalidChange", err)
 			}
 			assertProperties(t, mustGet(t, s, room.ID), room.Properties)
+		})
+	}
+}
+
+func (c contract) reservedNames(t *testing.T) {
+	for _, name := range []string{"id", "type", "@context"} {
+		t.Run(name, func(t *testing.T) {
+			s, room := c.newRoom(t)
+			change := core.Change{EntityID: room.ID, Name: name, Property: property(500, "ppm", t0.Add(time.Minute))}
+			if err := s.Apply(t.Context(), []core.Change{change}); !errors.Is(err, core.ErrReservedName) {
+				t.Errorf("Apply() error = %v, want ErrReservedName", err)
+			}
+			assertProperties(t, mustGet(t, s, room.ID), room.Properties)
+
+			other := roomEntity(t, "K2.06")
+			other.Properties[name] = property(1, "ppm", t0)
+			if err := s.Create(t.Context(), other); !errors.Is(err, core.ErrReservedName) {
+				t.Errorf("Create() error = %v, want ErrReservedName", err)
+			}
+			if _, err := s.Get(t.Context(), other.ID); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("Get() error = %v, want ErrNotFound", err)
+			}
 		})
 	}
 }
