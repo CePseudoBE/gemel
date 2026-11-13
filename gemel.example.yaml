@@ -1,0 +1,24 @@
+# Example Gemel config. Copy it to gemel.yaml and run: gemel -config gemel.yaml
+
+# HTTP address of the NGSI-LD API, e.g. GET http://127.0.0.1:8080/ngsi-ld/v1/entities/urn:ngsi-ld:Room:k205
+listen: 127.0.0.1:8080
+
+# SQLite database file, created on first start.
+sqlite: gemel.db
+
+# MQTT broker; a local mosquitto listens on port 1883 by default.
+broker: tcp://localhost:1883
+
+# Entities created at startup if they do not exist yet. IDs follow urn:ngsi-ld:<Type>:<id>.
+entities:
+  - urn:ngsi-ld:Room:k205
+
+# Each mapping feeds the readings of one MQTT topic into one entity property.
+# Payload: {"value": 21.5} or {"value": 21.5, "observedAt": "2026-01-01T10:00:00Z"}.
+# Without observedAt, the reception time is used.
+mappings:
+  - topic: sensors/k205/temperature
+    entity: urn:ngsi-ld:Room:k205
+    property: temperature
+    # UN/CEFACT unit code: CEL is degrees Celsius.
+    unit: CEL
