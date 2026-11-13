@@ -1,0 +1,64 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/CePseudoBE/gemel"
+	"github.com/CePseudoBE/gemel/core"
+)
+
+var errInvalidConfigFile = errors.New("invalid config file")
+
+type fileConfig struct {
+	Listen   string          `yaml:"listen"`
+	SQLite   string          `yaml:"sqlite"`
+	Broker   string          `yaml:"broker"`
+	Entities []core.EntityID `yaml:"entities"`
+	Mappings []struct {
+		Topic    string        `yaml:"topic"`
+		Entity   core.EntityID `yaml:"entity"`
+		Property string        `yaml:"property"`
+		Unit     string        `yaml:"unit"`
+	} `yaml:"mappings"`
+}
+
+type config struct {
+	Listen string
+	Gemel  gemel.Config
+}
+
+// parseConfig decodes the YAML config; entity IDs are checked by core.EntityID's UnmarshalText.
+func parseConfig(r io.Reader) (config, error) {
+	decoder := yaml.NewDecoder(r)
+	decoder.KnownFields(true)
+	var file fileConfig
+	if err := decoder.Decode(&file); err != nil {
+		if errors.Is(err, io.EOF) {
+			return config{}, fmt.Errorf("%w: empty", errInvalidConfigFile)
+		}
+		return config{}, fmt.Errorf("%w: %w", errInvalidConfigFile, err)
+	}
+	if err := decoder.Decode(new(fileConfig)); !errors.Is(err, io.EOF) {
+		return config{}, fmt.Errorf("%w: more than one YAML document", errInvalidConfigFile)
+	}
+	if file.Listen == "" {
+		return config{}, fmt.Errorf("%w: no listen address", errInvalidConfigFile)
+	}
+	mappings := make([]gemel.Mapping, 0, len(file.Mappings))
+	for _, m := range file.Mappings {
+		mappings = append(mappings, gemel.Mapping{Topic: m.Topic, EntityID: m.Entity, Property: m.Property, Unit: m.Unit})
+	}
+	return config{
+		Listen: file.Listen,
+		Gemel: gemel.Config{
+			SQLitePath: file.SQLite,
+			BrokerURL:  file.Broker,
+			Entities:   file.Entities,
+			Mappings:   mappings,
+		},
+	}, nil
+}

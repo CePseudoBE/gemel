@@ -1,0 +1,73 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/CePseudoBE/gemel/core"
+)
+
+const validYAML = `
+listen: 127.0.0.1:8080
+sqlite: gemel.db
+broker: tcp://127.0.0.1:1883
+entities:
+  - urn:ngsi-ld:Room:k205
+mappings:
+  - topic: sensors/k205/temperature
+    entity: urn:ngsi-ld:Room:k205
+    property: temperature
+    unit: CEL
+`
+
+func TestParseConfig(t *testing.T) {
+	cfg, err := parseConfig(strings.NewReader(validYAML))
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	room, err := core.ParseEntityID("urn:ngsi-ld:Room:k205")
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch {
+	case cfg.Listen != "127.0.0.1:8080":
+		t.Errorf("Listen = %q", cfg.Listen)
+	case cfg.Gemel.SQLitePath != "gemel.db":
+		t.Errorf("SQLitePath = %q", cfg.Gemel.SQLitePath)
+	case cfg.Gemel.BrokerURL != "tcp://127.0.0.1:1883":
+		t.Errorf("BrokerURL = %q", cfg.Gemel.BrokerURL)
+	case len(cfg.Gemel.Entities) != 1 || cfg.Gemel.Entities[0] != room:
+		t.Errorf("Entities = %v", cfg.Gemel.Entities)
+	case len(cfg.Gemel.Mappings) != 1:
+		t.Errorf("Mappings = %v", cfg.Gemel.Mappings)
+	default:
+		m := cfg.Gemel.Mappings[0]
+		if m.Topic != "sensors/k205/temperature" || m.EntityID != room || m.Property != "temperature" || m.Unit != "CEL" {
+			t.Errorf("Mapping = %+v", m)
+		}
+	}
+}
+
+func TestParseConfigRejects(t *testing.T) {
+	tests := []struct {
+		name    string
+		yaml    string
+		wantErr error
+	}{
+		{name: "empty file", yaml: "", wantErr: errInvalidConfigFile},
+		{name: "no listen address", yaml: strings.Replace(validYAML, "listen: 127.0.0.1:8080", "", 1), wantErr: errInvalidConfigFile},
+		{name: "second document", yaml: validYAML + "---\nlisten: x\n", wantErr: errInvalidConfigFile},
+		{name: "unknown field", yaml: validYAML + "brokr: tcp://x\n", wantErr: errInvalidConfigFile},
+		{name: "invalid entity ID", yaml: strings.Replace(validYAML, "  - urn:ngsi-ld:Room:k205", "  - room k205", 1), wantErr: core.ErrInvalidEntityID},
+		{name: "invalid mapping entity ID", yaml: strings.Replace(validYAML, "entity: urn:ngsi-ld:Room:k205", "entity: k205", 1), wantErr: core.ErrInvalidEntityID},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseConfig(strings.NewReader(tt.yaml))
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("parseConfig error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
