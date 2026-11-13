@@ -281,3 +281,25 @@ func TestValidateEntity(t *testing.T) {
 		})
 	}
 }
+
+func TestValidatePropertyName(t *testing.T) {
+	tests := []struct {
+		name     string
+		property string
+		wantErr  error
+	}{
+		{name: "plain name", property: "temperature"},
+		{name: "empty", property: "", wantErr: core.ErrEmptyName},
+		{name: "id", property: "id", wantErr: core.ErrReservedName},
+		{name: "type", property: "type", wantErr: core.ErrReservedName},
+		{name: "@context", property: "@context", wantErr: core.ErrReservedName},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := core.ValidatePropertyName(tt.property)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("ValidatePropertyName(%q) = %v, want %v", tt.property, err, tt.wantErr)
+			}
+		})
+	}
+}

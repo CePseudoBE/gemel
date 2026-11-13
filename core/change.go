@@ -56,7 +56,7 @@ func validate(e Entity, c Change) error {
 	if c.EntityID != e.ID {
 		return fmt.Errorf("%w: got %s, want %s", ErrIDMismatch, c.EntityID, e.ID)
 	}
-	if err := validateName(c.Name); err != nil {
+	if err := ValidatePropertyName(c.Name); err != nil {
 		return err
 	}
 	return validateProperty(c.Property)
@@ -65,7 +65,7 @@ func validate(e Entity, c Change) error {
 // ValidateEntity reports the first invalid property of e with the same rules Apply uses for a change.
 func ValidateEntity(e Entity) error {
 	for name, p := range e.Properties {
-		if err := validateName(name); err != nil {
+		if err := ValidatePropertyName(name); err != nil {
 			return fmt.Errorf("property %q: %w", name, err)
 		}
 		if err := validateProperty(p); err != nil {
@@ -75,7 +75,8 @@ func ValidateEntity(e Entity) error {
 	return nil
 }
 
-func validateName(name string) error {
+// ValidatePropertyName rejects an empty name and the names NGSI-LD reserves.
+func ValidatePropertyName(name string) error {
 	switch name {
 	case "":
 		return ErrEmptyName

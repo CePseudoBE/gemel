@@ -66,11 +66,12 @@ func (cfg Config) validate() error {
 	}
 	topics := make(map[string]bool, len(cfg.Mappings))
 	for _, m := range cfg.Mappings {
+		if err := core.ValidatePropertyName(m.Property); err != nil {
+			return fmt.Errorf("%w: topic %q: %w", ErrInvalidConfig, m.Topic, err)
+		}
 		switch {
 		case m.Topic == "":
 			return fmt.Errorf("%w: mapping with no topic", ErrInvalidConfig)
-		case m.Property == "":
-			return fmt.Errorf("%w: topic %q has no property", ErrInvalidConfig, m.Topic)
 		case topics[m.Topic]:
 			return fmt.Errorf("%w: topic %q mapped twice", ErrInvalidConfig, m.Topic)
 		case !slices.Contains(cfg.Entities, m.EntityID):

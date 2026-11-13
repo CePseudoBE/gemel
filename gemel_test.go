@@ -198,6 +198,7 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 		}},
 		{"empty topic", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Topic = "" }},
 		{"empty property", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Property = "" }},
+		{"reserved property", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Property = "type" }},
 		{"no mappings", func(_ *testing.T, c *gemel.Config) { c.Mappings = nil }},
 	}
 	for _, tt := range tests {
