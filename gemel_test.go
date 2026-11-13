@@ -1,0 +1,287 @@
+package gemel_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"path/filepath"
+	"testing"
+	"time"
+
+	mqtt "github.com/mochi-mqtt/server/v2"
+	"github.com/mochi-mqtt/server/v2/hooks/auth"
+	"github.com/mochi-mqtt/server/v2/listeners"
+
+	"github.com/CePseudoBE/gemel"
+	"github.com/CePseudoBE/gemel/core"
+)
+
+const (
+	testDeadline  = 10 * time.Second
+	testEntityURN = "urn:ngsi-ld:Room:k205"
+	testTopic     = "sensors/k205/temperature"
+)
+
+func mustEntityID(t *testing.T, urn string) core.EntityID {
+	t.Helper()
+	id, err := core.ParseEntityID(urn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func validConfig(t *testing.T, brokerURL string) gemel.Config {
+	t.Helper()
+	testEntity := mustEntityID(t, testEntityURN)
+	return gemel.Config{
+		SQLitePath: filepath.Join(t.TempDir(), "gemel.db"),
+		BrokerURL:  brokerURL,
+		Entities:   []core.EntityID{testEntity},
+		Mappings: []gemel.Mapping{
+			{Topic: testTopic, EntityID: testEntity, Property: "temperature", Unit: "CEL"},
+		},
+		Logger: slog.New(slog.DiscardHandler),
+	}
+}
+
+func startBroker(t *testing.T) (*mqtt.Server, string) {
+	t.Helper()
+	srv := mqtt.New(&mqtt.Options{
+		InlineClient: true,
+		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err := srv.AddHook(new(auth.AllowHook), nil); err != nil {
+		t.Fatal(err)
+	}
+	listener := listeners.NewTCP(listeners.Config{ID: "tcp", Address: "127.0.0.1:0"})
+	if err := srv.AddListener(listener); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Serve(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	return srv, "tcp://" + listener.Address()
+}
+
+func poll(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	timeout := time.After(testDeadline)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for !cond() {
+		select {
+		case <-timeout:
+			t.Fatalf("timed out after %s waiting for %s", testDeadline, what)
+		case <-ticker.C:
+		}
+	}
+}
+
+func newGemel(t *testing.T, cfg gemel.Config) *gemel.Gemel {
+	t.Helper()
+	g, err := gemel.New(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = g.Close() })
+	return g
+}
+
+func serveInBackground(t *testing.T, g *gemel.Gemel) (string, context.CancelFunc, <-chan error) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	stopped := make(chan struct{})
+	go func() {
+		done <- g.Serve(ctx, l)
+		close(stopped)
+	}()
+	// Registered after newGemel, so it runs first and Serve has stopped before the store closes.
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-stopped:
+		case <-time.After(testDeadline):
+			t.Error("Serve did not return during cleanup")
+		}
+	})
+	return l.Addr().String(), cancel, done
+}
+
+func requireServeReturnsNil(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve returned %v, want nil", err)
+		}
+	case <-time.After(testDeadline):
+		t.Fatal("Serve did not return after cancel")
+	}
+}
+
+// temperatureValue returns 0 until the entity is served with a temperature property.
+func temperatureValue(t *testing.T, url string) float64 {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+	var body struct {
+		Temperature struct {
+			Value float64 `json:"value"`
+		} `json:"temperature"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	return body.Temperature.Value
+}
+
+func apiAnswers(t *testing.T, url string) bool {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Timeout: time.Second}).Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return true
+}
+
+func requireClosed(t *testing.T, addr string) {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("listener still accepts connections after Serve returned")
+	}
+}
+
+func TestNewRejectsInvalidConfig(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*testing.T, *gemel.Config)
+	}{
+		{"empty SQLitePath", func(_ *testing.T, c *gemel.Config) { c.SQLitePath = "" }},
+		{"empty BrokerURL", func(_ *testing.T, c *gemel.Config) { c.BrokerURL = "" }},
+		{"mapping entity not declared", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Mappings[0].EntityID = mustEntityID(t, "urn:ngsi-ld:Room:unknown")
+		}},
+		{"duplicate topic", func(_ *testing.T, c *gemel.Config) {
+			c.Mappings = append(c.Mappings, gemel.Mapping{
+				Topic: testTopic, EntityID: c.Entities[0], Property: "humidity",
+			})
+		}},
+		{"empty topic", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Topic = "" }},
+		{"empty property", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Property = "" }},
+		{"no mappings", func(_ *testing.T, c *gemel.Config) { c.Mappings = nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfig(t, "tcp://127.0.0.1:1883")
+			tt.mutate(t, &cfg)
+			g, err := gemel.New(t.Context(), cfg)
+			if err == nil {
+				_ = g.Close()
+			}
+			if !errors.Is(err, gemel.ErrInvalidConfig) {
+				t.Fatalf("New error = %v, want ErrInvalidConfig", err)
+			}
+		})
+	}
+}
+
+func TestNewTwiceOnSameDatabase(t *testing.T) {
+	cfg := validConfig(t, "tcp://127.0.0.1:1883")
+	for i := range 2 {
+		g, err := gemel.New(t.Context(), cfg)
+		if err != nil {
+			t.Fatalf("New #%d: %v", i+1, err)
+		}
+		if err := g.Close(); err != nil {
+			t.Fatalf("Close #%d: %v", i+1, err)
+		}
+	}
+}
+
+func TestServeAppliesReadings(t *testing.T) {
+	srv, brokerURL := startBroker(t)
+	g := newGemel(t, validConfig(t, brokerURL))
+	addr, cancel, done := serveInBackground(t, g)
+
+	poll(t, "a subscriber on "+testTopic, func() bool {
+		return len(srv.Topics.Subscribers(testTopic).Subscriptions) > 0
+	})
+	if err := srv.Publish(testTopic, []byte(`{"value": 21.5}`), false, 1); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	url := "http://" + addr + "/ngsi-ld/v1/entities/" + testEntityURN
+	poll(t, "temperature 21.5 through the API", func() bool {
+		return temperatureValue(t, url) == 21.5
+	})
+
+	cancel()
+	requireServeReturnsNil(t, done)
+}
+
+func TestServeStopsOnCancel(t *testing.T) {
+	_, brokerURL := startBroker(t)
+	cfg := validConfig(t, brokerURL)
+	cfg.Logger = nil
+	g := newGemel(t, cfg)
+	addr, cancel, done := serveInBackground(t, g)
+
+	url := "http://" + addr + "/ngsi-ld/v1/entities/" + testEntityURN
+	poll(t, "the API to answer", func() bool { return apiAnswers(t, url) })
+	cancel()
+	requireServeReturnsNil(t, done)
+	requireClosed(t, addr)
+}
+
+func TestServeReturnsIngestError(t *testing.T) {
+	unused, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokerAddr := unused.Addr().String()
+	if err := unused.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g := newGemel(t, validConfig(t, "tcp://"+brokerAddr))
+	addr, _, done := serveInBackground(t, g)
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Serve returned nil, want the broker connection error")
+		}
+	case <-time.After(testDeadline):
+		t.Fatal("Serve did not return after ingest failed")
+	}
+	requireClosed(t, addr)
+}
