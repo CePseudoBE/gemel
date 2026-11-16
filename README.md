@@ -20,7 +20,11 @@ without the five services and gigabytes of RAM a classic stack needs.
 ## Quickstart
 
 You need Go 1.27 or later and [Mosquitto](https://mosquitto.org/download/), which provides
-the `mosquitto` broker and the `mosquitto_pub` client.
+the `mosquitto` broker and the `mosquitto_pub` client. The commands below are for a POSIX
+shell; on Windows, use Git Bash.
+
+On Windows, add `C:\Program Files\mosquitto` to your PATH. The installer also runs Mosquitto
+as a service on port 1883, so skip the `mosquitto` step below while that service is running.
 
 Build Gemel and copy the example config:
 
