@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gemel</title>
+</head>
+<body>
+<h1>Gemel</h1>
+<form method="get" action="/">
+  <label for="id">Entity ID</label>
+  <input id="id" name="id" size="40" placeholder="urn:ngsi-ld:Room:k205">
+  <button type="submit">Show</button>
+</form>
+<p id="status"></p>
+<table>
+  <thead><tr><th>Property</th><th>Value</th><th>Unit</th><th>Observed at</th></tr></thead>
+  <tbody id="properties"></tbody>
+</table>
+<script src="/app.js"></script>
+</body>
+</html>

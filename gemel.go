@@ -15,6 +15,7 @@ import (
 	"github.com/CePseudoBE/gemel/internal/api"
 	"github.com/CePseudoBE/gemel/internal/ingest"
 	"github.com/CePseudoBE/gemel/internal/store/sqlite"
+	"github.com/CePseudoBE/gemel/internal/web"
 	"github.com/CePseudoBE/gemel/store"
 )
 
@@ -122,8 +123,11 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	routes := http.NewServeMux()
+	routes.Handle("/ngsi-ld/", api.New(g.store, g.logger))
+	routes.Handle("/", web.Handler())
 	server := &http.Server{
-		Handler:           api.New(g.store, g.logger),
+		Handler:           routes,
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,

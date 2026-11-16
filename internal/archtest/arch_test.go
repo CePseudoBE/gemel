@@ -27,6 +27,9 @@ func violation(from, to string) string {
 	if from == "core" || strings.HasPrefix(from, "core/") {
 		return "core must import only the standard library"
 	}
+	if from == "internal/web" || strings.HasPrefix(from, "internal/web/") {
+		return "internal/web may use Gemel only over HTTP"
+	}
 	if slices.Contains(ports, from) && to != "core" {
 		return "ports may import only core"
 	}
@@ -83,6 +86,9 @@ func TestViolationRules(t *testing.T) {
 		{"service imports an adapter", "internal/api", "internal/store/sqlite", false},
 		{"root wires an adapter", "", "internal/store/sqlite", true},
 		{"binary wires an adapter", "cmd/gemel", "internal/store/memory", true},
+		{"web imports core", "internal/web", "core", false},
+		{"web imports api", "internal/web", "internal/api", false},
+		{"root wires web", "", "internal/web", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

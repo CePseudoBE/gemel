@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -245,6 +246,31 @@ func TestServeAppliesReadings(t *testing.T) {
 	poll(t, "temperature 21.5 through the API", func() bool {
 		return temperatureValue(t, url) == 21.5
 	})
+
+	cancel()
+	requireServeReturnsNil(t, done)
+}
+
+func TestServeServesPage(t *testing.T) {
+	_, brokerURL := startBroker(t)
+	g := newGemel(t, validConfig(t, brokerURL))
+	addr, cancel, done := serveInBackground(t, g)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Timeout: testDeadline}).Do(req)
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET / status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+	if got := resp.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/html") {
+		t.Errorf("GET / Content-Type = %q, want text/html", got)
+	}
 
 	cancel()
 	requireServeReturnsNil(t, done)
