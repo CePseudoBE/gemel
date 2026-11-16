@@ -4,8 +4,8 @@
 places in sync with real data (sensors, APIs, MQTT) and serves it through an NGSI-LD API,
 without the five services and gigabytes of RAM a classic stack needs.
 
-> **Status: early development.** Milestone M0 (walking skeleton) is in progress.
-> Nothing here is usable yet. Follow the [roadmap](docs/milestones.md).
+> **Status: early development.** Milestone M0 (walking skeleton) works end to end: one MQTT
+> topic feeds one entity served over HTTP. Follow the [roadmap](docs/milestones.md).
 
 ## Why
 
@@ -16,6 +16,47 @@ without the five services and gigabytes of RAM a classic stack needs.
 - **Data in space.** Entities form a hierarchy (site, building, floor, room, device),
   each with a GPS or local position and an optional link to a node in a 3D model.
 - **Standard API.** A documented subset of NGSI-LD, so existing tools can read your twin.
+
+## Quickstart
+
+You need Go 1.27 or later and [Mosquitto](https://mosquitto.org/download/), which provides
+the `mosquitto` broker and the `mosquitto_pub` client.
+
+Build Gemel and copy the example config:
+
+```sh
+git clone https://github.com/CePseudoBE/gemel.git
+cd gemel
+go build -o gemel ./cmd/gemel
+cp gemel.example.yaml gemel.yaml
+```
+
+In a first terminal, start a local broker on port 1883:
+
+```sh
+mosquitto
+```
+
+In a second terminal, start Gemel:
+
+```sh
+./gemel -config gemel.yaml
+```
+
+In a third terminal, publish a temperature reading on the topic mapped in `gemel.yaml`:
+
+```sh
+mosquitto_pub -t sensors/k205/temperature -m '{"value": 21.5}'
+```
+
+Read it back through the NGSI-LD API:
+
+```sh
+curl http://127.0.0.1:8080/ngsi-ld/v1/entities/urn:ngsi-ld:Room:k205
+```
+
+Or watch it live at <http://127.0.0.1:8080/?id=urn:ngsi-ld:Room:k205>, which refreshes every
+2 seconds. Press Ctrl+C in the Gemel terminal to stop it.
 
 ## Roadmap
 
