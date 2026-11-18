@@ -27,6 +27,9 @@ Milestone M1: the core model.
 ### Changed
 
 - The live page shows properties only, not relationships or the location.
+- Property names and units must be valid UTF-8 without control characters, at most 256 bytes,
+  like relationship and model node names. Changes, entities and mappings that break this rule
+  are now rejected (`core.ErrInvalidName`, `core.ErrInvalidUnit`).
 
 ## [0.1.0] - 2026-11-16
 

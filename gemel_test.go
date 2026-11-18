@@ -200,6 +200,7 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 		{"empty topic", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Topic = "" }},
 		{"empty property", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Property = "" }},
 		{"reserved property", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Property = "type" }},
+		{"unit with a control character", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Unit = "C\nEL" }},
 		{"no mappings", func(_ *testing.T, c *gemel.Config) { c.Mappings = nil }},
 		{"invalid model entity", func(t *testing.T, c *gemel.Config) {
 			t.Helper()

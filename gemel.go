@@ -79,7 +79,7 @@ func (cfg Config) validate() error {
 	}
 	topics := make(map[string]bool, len(cfg.Mappings))
 	for _, m := range cfg.Mappings {
-		if err := core.ValidatePropertyName(m.Property); err != nil {
+		if err := errors.Join(core.ValidatePropertyName(m.Property), core.ValidateUnit(m.Unit)); err != nil {
 			return fmt.Errorf("%w: topic %q: %w", ErrInvalidConfig, m.Topic, err)
 		}
 		switch {

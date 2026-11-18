@@ -53,6 +53,38 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("apply leaves the place untouched", c.applyKeepsPlace)
 	t.Run("invalid place is rejected", c.invalidPlace)
 	t.Run("location is taken by a GPS place", c.locationTakenByGPS)
+	t.Run("names and units a store cannot keep", c.uncleanNames)
+}
+
+func (c contract) uncleanNames(t *testing.T) {
+	tests := []struct {
+		name     string
+		property string
+		unit     string
+		wantErr  error
+	}{
+		{name: "name with a control character", property: "co2\n", wantErr: core.ErrInvalidName},
+		{name: "name not UTF-8", property: "co2\xff", wantErr: core.ErrInvalidName},
+		{name: "name too long", property: strings.Repeat("p", core.MaxNameLen+1), wantErr: core.ErrInvalidName},
+		{name: "unit with a NUL", property: "co2", unit: "pp\x00m", wantErr: core.ErrInvalidUnit},
+		{name: "unit too long", property: "co2", unit: strings.Repeat("u", core.MaxNameLen+1), wantErr: core.ErrInvalidUnit},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, room := c.newRoom(t)
+			change := core.Change{EntityID: room.ID, Name: tt.property, Property: property(1, tt.unit, t0.Add(time.Minute))}
+			if err := s.Apply(t.Context(), []core.Change{change}); !errors.Is(err, tt.wantErr) {
+				t.Errorf("Apply() error = %v, want %v", err, tt.wantErr)
+			}
+			assertProperties(t, mustGet(t, s, room.ID), room.Properties)
+
+			other := roomEntity(t, "K2.06")
+			other.Properties[tt.property] = property(1, tt.unit, t0)
+			if err := s.Create(t.Context(), other); !errors.Is(err, tt.wantErr) {
+				t.Errorf("Create() error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
 }
 
 func (c contract) locationTakenByGPS(t *testing.T) {

@@ -312,6 +312,16 @@ func TestValidateEntity(t *testing.T) {
 			wantErr: core.ErrNameClash,
 		},
 		{
+			name:    "unit with a control character",
+			entity:  withCO2(core.Property{Value: core.NumberValue(400), Unit: "pp\tm", ObservedAt: t0}),
+			wantErr: core.ErrInvalidUnit,
+		},
+		{
+			name:    "unit over the length limit",
+			entity:  withCO2(core.Property{Value: core.NumberValue(400), Unit: strings.Repeat("u", core.MaxNameLen+1), ObservedAt: t0}),
+			wantErr: core.ErrInvalidUnit,
+		},
+		{
 			name:   "valid relationships",
 			entity: core.Entity{ID: room, Relationships: map[string]core.EntityID{core.IsPartOf: floor, "servedBy": hvac}},
 		},
@@ -333,12 +343,12 @@ func TestValidateEntity(t *testing.T) {
 		{
 			name:    "relationship name with a control character",
 			entity:  core.Entity{ID: room, Relationships: map[string]core.EntityID{"served\nBy": hvac}},
-			wantErr: core.ErrInvalidRelationship,
+			wantErr: core.ErrInvalidName,
 		},
 		{
 			name:    "relationship name over the length limit",
 			entity:  core.Entity{ID: room, Relationships: map[string]core.EntityID{strings.Repeat("r", core.MaxNameLen+1): hvac}},
-			wantErr: core.ErrInvalidRelationship,
+			wantErr: core.ErrInvalidName,
 		},
 		{
 			name:    "relationship to itself",
@@ -385,6 +395,12 @@ func TestValidatePropertyName(t *testing.T) {
 		{name: "id", property: "id", wantErr: core.ErrReservedName},
 		{name: "type", property: "type", wantErr: core.ErrReservedName},
 		{name: "@context", property: "@context", wantErr: core.ErrReservedName},
+		{name: "unicode", property: "température"},
+		{name: "at the length limit", property: strings.Repeat("p", core.MaxNameLen)},
+		{name: "over the length limit", property: strings.Repeat("p", core.MaxNameLen+1), wantErr: core.ErrInvalidName},
+		{name: "control character", property: "co2\n", wantErr: core.ErrInvalidName},
+		{name: "NUL", property: "co2\x00", wantErr: core.ErrInvalidName},
+		{name: "not UTF-8", property: "co2\xff", wantErr: core.ErrInvalidName},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -438,6 +454,31 @@ func TestApplyLocationWithGPSPlace(t *testing.T) {
 			_, err := core.Apply(core.Entity{ID: room, Place: tt.place}, change)
 			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("Apply() error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateUnit(t *testing.T) {
+	tests := []struct {
+		name    string
+		unit    string
+		wantErr bool
+	}{
+		{name: "UN/CEFACT code", unit: "CEL"},
+		{name: "empty", unit: ""},
+		{name: "not UTF-8", unit: "C\xff", wantErr: true},
+		{name: "control character", unit: "C\x07", wantErr: true},
+		{name: "over the length limit", unit: strings.Repeat("u", core.MaxNameLen+1), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := core.ValidateUnit(tt.unit)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ValidateUnit(%q) error = %v, wantErr %v", tt.unit, err, tt.wantErr)
+			}
+			if err != nil && !errors.Is(err, core.ErrInvalidUnit) {
+				t.Errorf("ValidateUnit() error = %v, want ErrInvalidUnit", err)
 			}
 		})
 	}

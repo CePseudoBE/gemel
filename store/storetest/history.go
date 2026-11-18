@@ -185,6 +185,7 @@ func (c historyContract) invalidBatch(t *testing.T) {
 	}{
 		{name: "empty name", change: func(room core.EntityID) core.Change { return reading(room, "", 1, t0) }},
 		{name: "reserved name", change: func(room core.EntityID) core.Change { return reading(room, "type", 1, t0) }},
+		{name: "name with a control character", change: func(room core.EntityID) core.Change { return reading(room, "co2\n", 1, t0) }},
 		{name: "NaN", change: func(room core.EntityID) core.Change { return reading(room, "co2", math.NaN(), t0) }},
 		{name: "zero time", change: func(room core.EntityID) core.Change { return reading(room, "co2", 1, time.Time{}) }},
 		{name: "after 2262", change: func(room core.EntityID) core.Change {

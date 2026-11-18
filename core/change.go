@@ -29,6 +29,10 @@ var (
 	ErrNonFiniteValue = fmt.Errorf("%w: non-finite value", ErrInvalidChange)
 	// ErrObservedAtOutOfRange reports an observation time outside what Unix nanoseconds can hold, about 1678 to 2262.
 	ErrObservedAtOutOfRange = fmt.Errorf("%w: observation time out of range", ErrInvalidChange)
+	// ErrInvalidName reports a property or relationship name that is not UTF-8, holds a control character or is longer than MaxNameLen bytes.
+	ErrInvalidName = fmt.Errorf("%w: invalid name", ErrInvalidChange)
+	// ErrInvalidUnit reports a unit that is not UTF-8, holds a control character or is longer than MaxNameLen bytes.
+	ErrInvalidUnit = fmt.Errorf("%w: invalid unit", ErrInvalidChange)
 	// ErrInvalidText reports a text value that is not valid UTF-8 or is longer than MaxTextLen bytes.
 	ErrInvalidText = fmt.Errorf("%w: invalid text", ErrInvalidChange)
 	// ErrInvalidRelationship reports a relationship without a target or pointing to its own entity.
@@ -112,7 +116,7 @@ func ValidateEntity(e Entity) error {
 	return nil
 }
 
-// MaxNameLen is the longest relationship or model node name in bytes.
+// MaxNameLen is the longest property, relationship or model node name, and the longest unit, in bytes.
 const MaxNameLen = 256
 
 // isCleanName keeps names printable and bounded, since they end up in JSON, logs and file names.
@@ -123,9 +127,6 @@ func isCleanName(s string) bool {
 func validateRelationship(e Entity, name string, target EntityID) error {
 	if err := ValidatePropertyName(name); err != nil {
 		return err
-	}
-	if !isCleanName(name) {
-		return fmt.Errorf("%w: name must be UTF-8 without control characters, at most %d bytes", ErrInvalidRelationship, MaxNameLen)
 	}
 	if _, ok := e.Properties[name]; ok || locationTaken(e, name) {
 		return ErrNameClash
@@ -139,13 +140,24 @@ func validateRelationship(e Entity, name string, target EntityID) error {
 	return nil
 }
 
-// ValidatePropertyName rejects an empty name and the names NGSI-LD reserves.
+// ValidatePropertyName rejects an empty name, the names NGSI-LD reserves and names that are not clean UTF-8 of at most MaxNameLen bytes.
 func ValidatePropertyName(name string) error {
 	switch name {
 	case "":
 		return ErrEmptyName
 	case "id", "type", "@context":
 		return fmt.Errorf("%w: %q", ErrReservedName, name)
+	}
+	if !isCleanName(name) {
+		return fmt.Errorf("%w: must be UTF-8 without control characters, at most %d bytes", ErrInvalidName, MaxNameLen)
+	}
+	return nil
+}
+
+// ValidateUnit rejects a unit that is not clean UTF-8 of at most MaxNameLen bytes; an empty unit is valid.
+func ValidateUnit(unit string) error {
+	if !isCleanName(unit) {
+		return fmt.Errorf("%w: must be UTF-8 without control characters, at most %d bytes", ErrInvalidUnit, MaxNameLen)
 	}
 	return nil
 }
@@ -160,6 +172,9 @@ func validateProperty(p Property) error {
 		return fmt.Errorf("%w: %s", ErrObservedAtOutOfRange, p.ObservedAt)
 	case !isFinite(p.Value):
 		return ErrNonFiniteValue
+	}
+	if err := ValidateUnit(p.Unit); err != nil {
+		return err
 	}
 	if text, ok := p.Value.Text(); ok && (len(text) > MaxTextLen || !utf8.ValidString(text)) {
 		return fmt.Errorf("%w: not UTF-8 or longer than %d bytes", ErrInvalidText, MaxTextLen)
