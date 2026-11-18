@@ -1,4 +1,4 @@
-// Package sqlite is an EntityStore backed by SQLite through a pure-Go driver.
+// Package sqlite is an EntityStore and HistoryStore backed by SQLite through a pure-Go driver.
 package sqlite
 
 import (
@@ -42,6 +42,15 @@ CREATE TABLE IF NOT EXISTS history (
 	value_json  TEXT,
 	PRIMARY KEY (series_id, observed_at)
 );
+CREATE TABLE IF NOT EXISTS history_hourly (
+	series_id INTEGER NOT NULL REFERENCES series (id),
+	hour      INTEGER NOT NULL,
+	avg       REAL NOT NULL,
+	min       REAL NOT NULL,
+	max       REAL NOT NULL,
+	count     INTEGER NOT NULL,
+	PRIMARY KEY (series_id, hour)
+);
 CREATE TABLE IF NOT EXISTS relationships (
 	from_id TEXT NOT NULL REFERENCES entities (id),
 	name    TEXT NOT NULL,
@@ -50,7 +59,7 @@ CREATE TABLE IF NOT EXISTS relationships (
 );
 `
 
-// Store is an EntityStore that keeps entities in a SQLite database; it is safe for concurrent use.
+// Store is an EntityStore and HistoryStore backed by a SQLite database; it is safe for concurrent use.
 type Store struct {
 	db *sql.DB
 }

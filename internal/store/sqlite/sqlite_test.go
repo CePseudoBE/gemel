@@ -43,6 +43,34 @@ func TestEntityStore(t *testing.T) {
 	}
 }
 
+func TestHistoryStore(t *testing.T) {
+	tests := []struct {
+		name   string
+		onDisk bool
+	}{
+		{name: "memory"},
+		{name: "file", onDisk: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			storetest.RunHistoryStore(t, func(t *testing.T) (store.EntityStore, store.HistoryStore) {
+				t.Helper()
+				dsn := ":memory:"
+				if tt.onDisk {
+					dsn = filepath.Join(t.TempDir(), "gemel.db")
+				}
+				s := mustOpen(t, dsn)
+				t.Cleanup(func() {
+					if err := s.Close(); err != nil {
+						t.Errorf("Close() error = %v", err)
+					}
+				})
+				return s, s
+			})
+		})
+	}
+}
+
 func TestReopenKeepsData(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gemel.db")
 	id, err := core.ParseEntityID("urn:ngsi-ld:Room:K2.05")
@@ -115,6 +143,15 @@ func TestOpenUpgradesV010Database(t *testing.T) {
 	room := core.Entity{ID: mustParseID(t, "urn:ngsi-ld:Room:K2.05"), Relationships: map[string]core.EntityID{core.IsPartOf: floor.ID}}
 	if err := s.Create(t.Context(), room); err != nil {
 		t.Fatalf("Create() with isPartOf a v0.1.0 entity error = %v", err)
+	}
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	reading := core.Change{EntityID: floor.ID, Name: "co2", Property: core.Property{Value: core.NumberValue(400), ObservedAt: t0}}
+	if err := s.Append(t.Context(), []core.Change{reading}); err != nil {
+		t.Fatalf("Append() on an upgraded database error = %v", err)
+	}
+	buckets, err := s.Hourly(t.Context(), floor.ID, "co2", t0, t0.Add(time.Hour))
+	if err != nil || len(buckets) != 1 || buckets[0].Count != 1 {
+		t.Errorf("Hourly() = %+v, %v, want one bucket with one reading", buckets, err)
 	}
 }
 
