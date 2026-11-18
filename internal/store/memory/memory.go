@@ -30,8 +30,7 @@ func (s *Store) Get(_ context.Context, id core.EntityID) (core.Entity, error) {
 	if !ok {
 		return core.Entity{}, fmt.Errorf("%w: %s", store.ErrNotFound, id)
 	}
-	e.Properties = maps.Clone(e.Properties)
-	return e, nil
+	return clone(e), nil
 }
 
 // Create stores a copy of e.
@@ -44,9 +43,19 @@ func (s *Store) Create(_ context.Context, e core.Entity) error {
 	if _, ok := s.entities[e.ID]; ok {
 		return fmt.Errorf("%w: %s", store.ErrAlreadyExists, e.ID)
 	}
-	e.Properties = maps.Clone(e.Properties)
-	s.entities[e.ID] = e
+	if parent, ok := e.Relationships[core.IsPartOf]; ok {
+		if _, found := s.entities[parent]; !found {
+			return fmt.Errorf("create %s: parent: %w: %s", e.ID, store.ErrNotFound, parent)
+		}
+	}
+	s.entities[e.ID] = clone(e)
 	return nil
+}
+
+func clone(e core.Entity) core.Entity {
+	e.Properties = maps.Clone(e.Properties)
+	e.Relationships = maps.Clone(e.Relationships)
+	return e
 }
 
 // Apply applies changes in order and stores the result only if every change succeeds.

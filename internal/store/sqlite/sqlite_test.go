@@ -1,6 +1,7 @@
 package sqlite_test
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -75,6 +76,55 @@ func TestReopenKeepsData(t *testing.T) {
 	if len(got.Properties) != 1 || stored.Value != co2.Value || stored.Unit != co2.Unit || !stored.ObservedAt.Equal(co2.ObservedAt) {
 		t.Errorf("Properties after reopen = %v, want only co2 = %v", got.Properties, co2)
 	}
+}
+
+// v010Schema is the schema released in v0.1.0; databases created by it must keep opening.
+const v010Schema = `
+CREATE TABLE entities (id TEXT PRIMARY KEY, type TEXT NOT NULL, place TEXT, updated_at INTEGER);
+CREATE TABLE series (id INTEGER PRIMARY KEY, entity_id TEXT NOT NULL REFERENCES entities (id),
+	property TEXT NOT NULL, unit TEXT NOT NULL, UNIQUE (entity_id, property));
+CREATE TABLE latest (series_id INTEGER PRIMARY KEY REFERENCES series (id), observed_at INTEGER NOT NULL,
+	value_num REAL, value_json TEXT);
+CREATE TABLE history (series_id INTEGER NOT NULL REFERENCES series (id), observed_at INTEGER NOT NULL,
+	value_num REAL, value_json TEXT, PRIMARY KEY (series_id, observed_at));
+INSERT INTO entities (id, type) VALUES ('urn:ngsi-ld:Floor:K2', 'Floor');
+`
+
+func TestOpenUpgradesV010Database(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gemel.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), v010Schema); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s := mustOpen(t, path)
+	defer s.Close()
+	floor, err := s.Get(t.Context(), mustParseID(t, "urn:ngsi-ld:Floor:K2"))
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	if len(floor.Properties) != 0 || len(floor.Relationships) != 0 {
+		t.Errorf("Get() = %+v, want no properties or relationships", floor)
+	}
+	room := core.Entity{ID: mustParseID(t, "urn:ngsi-ld:Room:K2.05"), Relationships: map[string]core.EntityID{core.IsPartOf: floor.ID}}
+	if err := s.Create(t.Context(), room); err != nil {
+		t.Fatalf("Create() with isPartOf a v0.1.0 entity error = %v", err)
+	}
+}
+
+func mustParseID(t *testing.T, s string) core.EntityID {
+	t.Helper()
+	id, err := core.ParseEntityID(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func mustOpen(t *testing.T, path string) *sqlite.Store {

@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS history (
 	value_json  TEXT,
 	PRIMARY KEY (series_id, observed_at)
 );
+CREATE TABLE IF NOT EXISTS relationships (
+	from_id TEXT NOT NULL REFERENCES entities (id),
+	name    TEXT NOT NULL,
+	to_id   TEXT NOT NULL,
+	PRIMARY KEY (from_id, name)
+);
 `
 
 // Store is an EntityStore that keeps entities in a SQLite database; it is safe for concurrent use.
@@ -87,10 +93,14 @@ func (s *Store) Get(ctx context.Context, id core.EntityID) (core.Entity, error) 
 	if err != nil {
 		return core.Entity{}, err
 	}
-	return core.Entity{ID: id, Properties: properties}, nil
+	relationships, err := readRelationships(ctx, tx, id)
+	if err != nil {
+		return core.Entity{}, err
+	}
+	return core.Entity{ID: id, Properties: properties, Relationships: relationships}, nil
 }
 
-// Create stores e and its properties.
+// Create stores e with its properties and relationships.
 func (s *Store) Create(ctx context.Context, e core.Entity) error {
 	if err := core.ValidateEntity(e); err != nil {
 		return fmt.Errorf("create %s: %w", e.ID, err)
@@ -118,6 +128,9 @@ func (s *Store) Create(ctx context.Context, e core.Entity) error {
 			return err
 		}
 	}
+	if err := writeRelationships(ctx, tx, e); err != nil {
+		return err
+	}
 	return commit(tx)
 }
 
@@ -132,8 +145,12 @@ func (s *Store) Apply(ctx context.Context, changes []core.Change) error {
 		if err := requireEntity(ctx, tx, c.EntityID); err != nil {
 			return err
 		}
-		// Applying to an empty entity runs only core's change validation; the late-data rule lives in writeLatest.
-		if _, err := core.Apply(core.Entity{ID: c.EntityID}, c); err != nil {
+		relationships, err := readRelationships(ctx, tx, c.EntityID)
+		if err != nil {
+			return err
+		}
+		// Applying without properties runs only core's change validation; the late-data rule lives in writeLatest.
+		if _, err := core.Apply(core.Entity{ID: c.EntityID, Relationships: relationships}, c); err != nil {
 			return fmt.Errorf("apply %s: %w", c.EntityID, err)
 		}
 		if err := writeLatest(ctx, tx, c.EntityID, c.Name, c.Property); err != nil {
@@ -185,6 +202,46 @@ func readProperties(ctx context.Context, tx *sql.Tx, id core.EntityID) (map[stri
 		return nil, fmt.Errorf("read properties of %s: %w", id, err)
 	}
 	return properties, nil
+}
+
+func writeRelationships(ctx context.Context, tx *sql.Tx, e core.Entity) error {
+	if parent, ok := e.Relationships[core.IsPartOf]; ok {
+		if err := requireEntity(ctx, tx, parent); err != nil {
+			return fmt.Errorf("create %s: parent: %w", e.ID, err)
+		}
+	}
+	for name, target := range e.Relationships {
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO relationships (from_id, name, to_id) VALUES (?, ?, ?)`, e.ID.String(), name, target.String())
+		if err != nil {
+			return fmt.Errorf("insert relationship %s of %s: %w", name, e.ID, err)
+		}
+	}
+	return nil
+}
+
+func readRelationships(ctx context.Context, tx *sql.Tx, id core.EntityID) (map[string]core.EntityID, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name, to_id FROM relationships WHERE from_id = ?`, id.String())
+	if err != nil {
+		return nil, fmt.Errorf("read relationships of %s: %w", id, err)
+	}
+	defer rows.Close()
+	relationships := make(map[string]core.EntityID)
+	for rows.Next() {
+		var name, target string
+		if err := rows.Scan(&name, &target); err != nil {
+			return nil, fmt.Errorf("read relationships of %s: %w", id, err)
+		}
+		targetID, err := core.ParseEntityID(target)
+		if err != nil {
+			return nil, fmt.Errorf("read relationship %s of %s: %w", name, id, err)
+		}
+		relationships[name] = targetID
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read relationships of %s: %w", id, err)
+	}
+	return relationships, nil
 }
 
 func writeLatest(ctx context.Context, tx *sql.Tx, id core.EntityID, name string, p core.Property) error {

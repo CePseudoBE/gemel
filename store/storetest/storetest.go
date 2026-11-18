@@ -44,6 +44,112 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("concurrent calls", c.concurrentCalls)
 	t.Run("text and boolean values", c.textAndBoolValues)
 	t.Run("property changes kind", c.propertyChangesKind)
+	t.Run("create then get relationships", c.relationships)
+	t.Run("apply leaves relationships untouched", c.applyKeepsRelationships)
+	t.Run("isPartOf target must exist", c.partOfTargetMissing)
+	t.Run("invalid relationship is rejected", c.invalidRelationship)
+	t.Run("property cannot take a relationship name", c.propertyNamedLikeRelationship)
+}
+
+func (c contract) relationships(t *testing.T) {
+	s, floor := c.newFloor(t)
+	room := roomEntity(t, "K2.05")
+	room.Relationships = map[string]core.EntityID{
+		core.IsPartOf: floor.ID,
+		"servedBy":    mustParseID(t, "urn:ngsi-ld:Device:not-stored-yet"),
+	}
+	if err := s.Create(t.Context(), room); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	want := maps.Clone(room.Relationships)
+	room.Relationships["servedBy"] = floor.ID
+	assertRelationships(t, mustGet(t, s, room.ID), want)
+
+	got := mustGet(t, s, room.ID)
+	got.Relationships["servedBy"] = floor.ID
+	assertRelationships(t, mustGet(t, s, room.ID), want)
+	assertRelationships(t, mustGet(t, s, floor.ID), nil)
+}
+
+func (c contract) applyKeepsRelationships(t *testing.T) {
+	s, floor := c.newFloor(t)
+	room := roomEntity(t, "K2.05")
+	room.Relationships = map[string]core.EntityID{core.IsPartOf: floor.ID}
+	if err := s.Create(t.Context(), room); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	mustApply(t, s, core.Change{EntityID: room.ID, Name: "co2", Property: property(500, "ppm", t0.Add(time.Minute))})
+	assertRelationships(t, mustGet(t, s, room.ID), room.Relationships)
+}
+
+func (c contract) partOfTargetMissing(t *testing.T) {
+	s := c.newStore(t)
+	room := roomEntity(t, "K2.05")
+	room.Relationships = map[string]core.EntityID{core.IsPartOf: mustParseID(t, "urn:ngsi-ld:Floor:missing")}
+	if err := s.Create(t.Context(), room); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Create() error = %v, want ErrNotFound", err)
+	}
+	if _, err := s.Get(t.Context(), room.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Get() error = %v, want ErrNotFound", err)
+	}
+}
+
+func (c contract) invalidRelationship(t *testing.T) {
+	room := roomEntity(t, "K2.05")
+	tests := []struct {
+		name          string
+		relationships map[string]core.EntityID
+		wantErr       error
+	}{
+		{name: "points to itself", relationships: map[string]core.EntityID{core.IsPartOf: room.ID}, wantErr: core.ErrInvalidRelationship},
+		{name: "no target", relationships: map[string]core.EntityID{core.IsPartOf: {}}, wantErr: core.ErrInvalidRelationship},
+		{name: "name of a property", relationships: map[string]core.EntityID{"co2": mustParseID(t, "urn:ngsi-ld:Device:x")}, wantErr: core.ErrNameClash},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := c.newStore(t)
+			room.Relationships = tt.relationships
+			if err := s.Create(t.Context(), room); !errors.Is(err, tt.wantErr) {
+				t.Errorf("Create() error = %v, want %v", err, tt.wantErr)
+			}
+			if _, err := s.Get(t.Context(), room.ID); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("Get() error = %v, want ErrNotFound", err)
+			}
+		})
+	}
+}
+
+func (c contract) propertyNamedLikeRelationship(t *testing.T) {
+	s, floor := c.newFloor(t)
+	room := roomEntity(t, "K2.05")
+	room.Relationships = map[string]core.EntityID{core.IsPartOf: floor.ID}
+	if err := s.Create(t.Context(), room); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	change := core.Change{EntityID: room.ID, Name: core.IsPartOf, Property: property(1, "", t0.Add(time.Minute))}
+	if err := s.Apply(t.Context(), []core.Change{change}); !errors.Is(err, core.ErrNameClash) {
+		t.Errorf("Apply() error = %v, want ErrNameClash", err)
+	}
+	got := mustGet(t, s, room.ID)
+	assertProperties(t, got, room.Properties)
+	assertRelationships(t, got, room.Relationships)
+}
+
+func (c contract) newFloor(t *testing.T) (store.EntityStore, core.Entity) {
+	t.Helper()
+	s := c.newStore(t)
+	floor := core.Entity{ID: mustParseID(t, "urn:ngsi-ld:Floor:K2")}
+	if err := s.Create(t.Context(), floor); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	return s, floor
+}
+
+func assertRelationships(t *testing.T, got core.Entity, want map[string]core.EntityID) {
+	t.Helper()
+	if !maps.Equal(got.Relationships, want) {
+		t.Errorf("Relationships = %v, want %v", got.Relationships, want)
+	}
 }
 
 func (c contract) textAndBoolValues(t *testing.T) {
