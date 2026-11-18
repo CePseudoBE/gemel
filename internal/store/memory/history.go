@@ -59,8 +59,8 @@ func (s *Store) appendReading(c core.Change) {
 	s.hourly[key][hour.Unix()] = bucket.Add(number)
 }
 
-// Range returns a copy of the readings of property observed in [from, to).
-func (s *Store) Range(_ context.Context, id core.EntityID, property string, from, to time.Time) ([]store.Point, error) {
+// Range returns a copy of at most limit readings of property observed in [from, to), earliest first.
+func (s *Store) Range(_ context.Context, id core.EntityID, property string, from, to time.Time, limit int) ([]store.Point, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, ok := s.entities[id]; !ok {
@@ -68,6 +68,9 @@ func (s *Store) Range(_ context.Context, id core.EntityID, property string, from
 	}
 	var points []store.Point
 	for _, p := range s.history[seriesKey{id: id, property: property}] {
+		if len(points) >= limit {
+			break
+		}
 		if !p.ObservedAt.Before(from) && p.ObservedAt.Before(to) {
 			points = append(points, p)
 		}

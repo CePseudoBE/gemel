@@ -125,7 +125,7 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	routes := http.NewServeMux()
-	routes.Handle("/ngsi-ld/", api.New(g.store, g.logger))
+	routes.Handle("/ngsi-ld/", api.New(g.store, g.store, g.logger))
 	routes.Handle("/", web.Handler())
 	server := &http.Server{
 		Handler:           routes,

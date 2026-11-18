@@ -47,14 +47,16 @@ type problem struct {
 
 type handler struct {
 	entities store.EntityStore
+	history  store.HistoryStore
 	logger   *slog.Logger
 }
 
-// New returns a handler for the NGSI-LD routes backed by entities.
-func New(entities store.EntityStore, logger *slog.Logger) http.Handler {
-	h := handler{entities: entities, logger: logger}
+// New returns a handler for the NGSI-LD routes backed by entities and their history.
+func New(entities store.EntityStore, history store.HistoryStore, logger *slog.Logger) http.Handler {
+	h := handler{entities: entities, history: history, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ngsi-ld/v1/entities/{id}", h.getEntity)
+	mux.HandleFunc("GET /ngsi-ld/v1/temporal/entities/{id}", h.getTemporalEntity)
 	return mux
 }
 

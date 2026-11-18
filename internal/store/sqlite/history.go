@@ -81,8 +81,8 @@ func rollUp(ctx context.Context, tx *sql.Tx, seriesID int64, hour time.Time, v f
 	return nil
 }
 
-// Range returns the readings of property observed in [from, to) in time order.
-func (s *Store) Range(ctx context.Context, id core.EntityID, property string, from, to time.Time) ([]store.Point, error) {
+// Range returns at most limit readings of property observed in [from, to), earliest first.
+func (s *Store) Range(ctx context.Context, id core.EntityID, property string, from, to time.Time, limit int) ([]store.Point, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
@@ -95,8 +95,9 @@ func (s *Store) Range(ctx context.Context, id core.EntityID, property string, fr
 		SELECT h.observed_at, h.value_num, h.value_json
 		FROM history h JOIN series s ON s.id = h.series_id
 		WHERE s.entity_id = ? AND s.property = ? AND h.observed_at >= ? AND h.observed_at < ?
-		ORDER BY h.observed_at`,
-		id.String(), property, clampedUnixNano(from), clampedUnixNano(to))
+		ORDER BY h.observed_at
+		LIMIT ?`,
+		id.String(), property, clampedUnixNano(from), clampedUnixNano(to), max(limit, 0))
 	if err != nil {
 		return nil, fmt.Errorf("read history of %s %s: %w", id, property, err)
 	}

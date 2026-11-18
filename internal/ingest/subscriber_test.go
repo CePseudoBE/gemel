@@ -133,7 +133,7 @@ func (f *fakeHistory) Append(_ context.Context, changes []core.Change) error {
 	return err
 }
 
-func (f *fakeHistory) Range(context.Context, core.EntityID, string, time.Time, time.Time) ([]store.Point, error) {
+func (f *fakeHistory) Range(context.Context, core.EntityID, string, time.Time, time.Time, int) ([]store.Point, error) {
 	return nil, errors.New("not used")
 }
 

@@ -25,6 +25,7 @@ func RunHistoryStore(t *testing.T, newStores func(t *testing.T) (store.EntitySto
 	c := historyContract{newStores: newStores}
 	t.Run("append then range", c.appendThenRange)
 	t.Run("range bounds", c.rangeBounds)
+	t.Run("range limit", c.rangeLimit)
 	t.Run("same reading stored once", c.sameReadingOnce)
 	t.Run("late data is stored", c.lateData)
 	t.Run("hourly buckets", c.hourlyBuckets)
@@ -58,6 +59,31 @@ func (c historyContract) rangeBounds(t *testing.T) {
 	assertPoints(t, mustRange(t, h, room, "co2", t0, t0.Add(2*time.Minute)),
 		[]store.Point{point(2, t0), point(3, t0.Add(time.Minute))})
 	assertPoints(t, mustRange(t, h, room, "co2", t0.Add(time.Hour), t0), nil)
+}
+
+func (c historyContract) rangeLimit(t *testing.T) {
+	h, room := c.newRoom(t)
+	mustAppend(t, h,
+		reading(room, "co2", 3, t0.Add(2*time.Minute)),
+		reading(room, "co2", 1, t0),
+		reading(room, "co2", 2, t0.Add(time.Minute)),
+	)
+	tests := []struct {
+		limit int
+		want  []store.Point
+	}{
+		{limit: 2, want: []store.Point{point(1, t0), point(2, t0.Add(time.Minute))}},
+		{limit: 3, want: []store.Point{point(1, t0), point(2, t0.Add(time.Minute)), point(3, t0.Add(2*time.Minute))}},
+		{limit: 0, want: nil},
+		{limit: -1, want: nil},
+	}
+	for _, tt := range tests {
+		points, err := h.Range(t.Context(), room, "co2", t0, t0.Add(time.Hour), tt.limit)
+		if err != nil {
+			t.Fatalf("Range(limit %d) error = %v", tt.limit, err)
+		}
+		assertPoints(t, points, tt.want)
+	}
 }
 
 func (c historyContract) sameReadingOnce(t *testing.T) {
@@ -186,7 +212,7 @@ func (c historyContract) unknownEntity(t *testing.T) {
 		t.Errorf("Append() error = %v, want ErrNotFound", err)
 	}
 	assertPoints(t, mustRange(t, h, room, "co2", t0, t0.Add(time.Hour)), nil)
-	if _, err := h.Range(t.Context(), missing, "co2", t0, t0.Add(time.Hour)); !errors.Is(err, store.ErrNotFound) {
+	if _, err := h.Range(t.Context(), missing, "co2", t0, t0.Add(time.Hour), 10); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Range() error = %v, want ErrNotFound", err)
 	}
 	if _, err := h.Hourly(t.Context(), missing, "co2", t0, t0.Add(time.Hour)); !errors.Is(err, store.ErrNotFound) {
@@ -280,7 +306,7 @@ func mustAppend(t *testing.T, h store.HistoryStore, changes ...core.Change) {
 
 func mustRange(t *testing.T, h store.HistoryStore, id core.EntityID, property string, from, to time.Time) []store.Point {
 	t.Helper()
-	points, err := h.Range(t.Context(), id, property, from, to)
+	points, err := h.Range(t.Context(), id, property, from, to, math.MaxInt32)
 	if err != nil {
 		t.Fatalf("Range() error = %v", err)
 	}

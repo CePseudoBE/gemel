@@ -187,7 +187,7 @@ func TestGetEntity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			handler := api.New(tt.store, slog.New(slog.NewTextHandler(&logs, nil)))
+			handler := api.New(tt.store, &fakeHistory{}, slog.New(slog.NewTextHandler(&logs, nil)))
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
 
