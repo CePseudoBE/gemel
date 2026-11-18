@@ -113,6 +113,7 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 			BrokerURL: cfg.BrokerURL,
 			Mappings:  mappings,
 			Store:     entities,
+			History:   entities,
 			Now:       time.Now,
 			Logger:    logger,
 		},

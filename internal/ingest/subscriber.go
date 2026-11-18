@@ -31,9 +31,11 @@ type Config struct {
 	// Mappings maps each exact MQTT topic to the mapping of its payloads.
 	Mappings map[string]Mapping
 	Store    store.EntityStore
-	Now      func() time.Time
-	Logger   *slog.Logger
-	// ApplyTimeout bounds each store write; zero means 5 seconds.
+	// History receives each reading before Store, so a redelivered message never leaves a current value without its history.
+	History store.HistoryStore
+	Now     func() time.Time
+	Logger  *slog.Logger
+	// ApplyTimeout bounds the history and store writes of each reading; zero means 5 seconds.
 	ApplyTimeout time.Duration
 }
 
@@ -43,6 +45,8 @@ func (cfg Config) validate() error {
 		return fmt.Errorf("%w: no mappings", ErrInvalidConfig)
 	case cfg.Store == nil:
 		return fmt.Errorf("%w: no store", ErrInvalidConfig)
+	case cfg.History == nil:
+		return fmt.Errorf("%w: no history store", ErrInvalidConfig)
 	case cfg.Now == nil:
 		return fmt.Errorf("%w: no clock", ErrInvalidConfig)
 	case cfg.Logger == nil:
@@ -116,7 +120,7 @@ func handle(ctx context.Context, cfg Config, mapping Mapping, topic string, payl
 	}
 	applyCtx, cancel := context.WithTimeout(ctx, cfg.ApplyTimeout)
 	defer cancel()
-	err = cfg.Store.Apply(applyCtx, []core.Change{change})
+	err = appendThenApply(applyCtx, cfg, []core.Change{change})
 	switch {
 	case err == nil, ctx.Err() != nil:
 	case errors.Is(err, core.ErrInvalidChange), errors.Is(err, store.ErrNotFound):
@@ -124,4 +128,14 @@ func handle(ctx context.Context, cfg Config, mapping Mapping, topic string, payl
 	default:
 		logger.ErrorContext(ctx, "store failed, message dropped", "err", err)
 	}
+}
+
+func appendThenApply(ctx context.Context, cfg Config, changes []core.Change) error {
+	if err := cfg.History.Append(ctx, changes); err != nil {
+		return fmt.Errorf("append to history: %w", err)
+	}
+	if err := cfg.Store.Apply(ctx, changes); err != nil {
+		return fmt.Errorf("apply: %w", err)
+	}
+	return nil
 }

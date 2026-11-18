@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,11 +93,66 @@ func publish(t *testing.T, srv *mqtt.Server, topic string, payload string) {
 // errBlockUntilDone makes the fake store hang like a stuck database until its ctx is done.
 var errBlockUntilDone = errors.New("block until ctx is done")
 
+// callLog records the order of store calls across the entity and history fakes.
+type callLog struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (l *callLog) add(call string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, call)
+}
+
+func (l *callLog) get() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.calls)
+}
+
+type fakeHistory struct {
+	mu    sync.Mutex
+	calls int
+	errs  []error
+	log   *callLog
+}
+
+func (f *fakeHistory) Append(_ context.Context, changes []core.Change) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.log != nil {
+		f.log.add(fmt.Sprintf("append %d", len(changes)))
+	}
+	if len(f.errs) == 0 {
+		return nil
+	}
+	err := f.errs[0]
+	f.errs = f.errs[1:]
+	return err
+}
+
+func (f *fakeHistory) Range(context.Context, core.EntityID, string, time.Time, time.Time) ([]store.Point, error) {
+	return nil, errors.New("not used")
+}
+
+func (f *fakeHistory) Hourly(context.Context, core.EntityID, string, time.Time, time.Time) ([]core.HourlyBucket, error) {
+	return nil, errors.New("not used")
+}
+
+func (f *fakeHistory) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
 type fakeStore struct {
 	mu      sync.Mutex
 	calls   int
 	errs    []error
 	applied chan []core.Change
+	log     *callLog
 }
 
 func newFakeStore(errs ...error) *fakeStore {
@@ -114,6 +170,9 @@ func (f *fakeStore) Create(context.Context, core.Entity) error {
 func (f *fakeStore) Apply(ctx context.Context, changes []core.Change) error {
 	f.mu.Lock()
 	f.calls++
+	if f.log != nil {
+		f.log.add(fmt.Sprintf("apply %d", len(changes)))
+	}
 	var err error
 	if len(f.errs) > 0 {
 		err, f.errs = f.errs[0], f.errs[1:]
@@ -213,6 +272,7 @@ func testConfig(brokerURL string, st store.EntityStore, logger *slog.Logger, roo
 		BrokerURL: brokerURL,
 		Mappings:  map[string]ingest.Mapping{testTopic: {EntityID: room, Property: "temperature", Unit: "celsius"}},
 		Store:     st,
+		History:   &fakeHistory{},
 		Now:       func() time.Time { return fixedNow },
 		Logger:    logger,
 	}
@@ -242,22 +302,26 @@ func startRun(t *testing.T, cfg ingest.Config) (stop func()) {
 }
 
 type harness struct {
-	srv   *mqtt.Server
-	store *fakeStore
-	log   *recorder
-	room  core.EntityID
+	srv     *mqtt.Server
+	store   *fakeStore
+	history *fakeHistory
+	log     *recorder
+	room    core.EntityID
 }
 
 func startHarness(t *testing.T, storeErrs ...error) *harness {
 	t.Helper()
 	srv, url := startBroker(t)
 	h := &harness{
-		srv:   srv,
-		store: newFakeStore(storeErrs...),
-		log:   newRecorder(),
-		room:  mustParseID(t, "urn:ngsi-ld:Room:K2.05"),
+		srv:     srv,
+		store:   newFakeStore(storeErrs...),
+		history: &fakeHistory{},
+		log:     newRecorder(),
+		room:    mustParseID(t, "urn:ngsi-ld:Room:K2.05"),
 	}
-	startRun(t, testConfig(url, h.store, slog.New(h.log), h.room))
+	cfg := testConfig(url, h.store, slog.New(h.log), h.room)
+	cfg.History = h.history
+	startRun(t, cfg)
 	waitSubscribed(t, srv, testTopic)
 	return h
 }
@@ -353,6 +417,9 @@ func TestRunStoreErrors(t *testing.T) {
 			h.log.waitFor(t, tt.wantLevel, testTopic)
 			if calls := h.store.callCount(); calls != 2 {
 				t.Errorf("Apply calls = %d, want 2", calls)
+			}
+			if calls := h.history.callCount(); calls != 2 {
+				t.Errorf("Append calls = %d, want 2 (history is written before Apply fails)", calls)
 			}
 			if tt.wantLevel == slog.LevelWarn && h.log.has(slog.LevelError, testTopic) {
 				t.Error("logged at Error level, want Warn only")
@@ -464,6 +531,7 @@ func TestRunRejectsIncompleteConfig(t *testing.T) {
 	}{
 		{name: "no mappings", modify: func(c *ingest.Config) { c.Mappings = nil }},
 		{name: "no store", modify: func(c *ingest.Config) { c.Store = nil }},
+		{name: "no history", modify: func(c *ingest.Config) { c.History = nil }},
 		{name: "no clock", modify: func(c *ingest.Config) { c.Now = nil }},
 		{name: "no logger", modify: func(c *ingest.Config) { c.Logger = nil }},
 		{name: "negative apply timeout", modify: func(c *ingest.Config) { c.ApplyTimeout = -time.Second }},
@@ -502,4 +570,59 @@ func TestRunApplyTimeoutUnblocksTheNextMessage(t *testing.T) {
 		t.Fatal("second message not applied within 2s: the blocked Apply was not cut off by ApplyTimeout")
 	}
 	log.waitFor(t, slog.LevelError, testTopic)
+}
+
+func TestRunAppendsToHistoryBeforeApply(t *testing.T) {
+	srv, url := startBroker(t)
+	calls := &callLog{}
+	st := newFakeStore()
+	st.log = calls
+	cfg := testConfig(url, st, slog.New(newRecorder()), mustParseID(t, "urn:ngsi-ld:Room:K2.05"))
+	cfg.History = &fakeHistory{log: calls}
+	startRun(t, cfg)
+	waitSubscribed(t, srv, testTopic)
+
+	publish(t, srv, testTopic, `{"value": 1}`)
+
+	st.next(t)
+	if got := calls.get(); !slices.Equal(got, []string{"append 1", "apply 1"}) {
+		t.Errorf("calls = %v, want [append 1 apply 1]", got)
+	}
+}
+
+func TestRunHistoryFailureSkipsApply(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		wantLevel slog.Level
+	}{
+		{name: "invalid change", err: fmt.Errorf("append: %w", core.ErrNameClash), wantLevel: slog.LevelWarn},
+		{name: "other error", err: errors.New("disk on fire"), wantLevel: slog.LevelError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, url := startBroker(t)
+			st := newFakeStore()
+			log := newRecorder()
+			history := &fakeHistory{errs: []error{tt.err}}
+			cfg := testConfig(url, st, slog.New(log), mustParseID(t, "urn:ngsi-ld:Room:K2.05"))
+			cfg.History = history
+			startRun(t, cfg)
+			waitSubscribed(t, srv, testTopic)
+
+			publish(t, srv, testTopic, `{"value": 1}`)
+			publish(t, srv, testTopic, `{"value": 2}`)
+
+			if value, _ := st.next(t).Property.Value.Number(); value != 2 {
+				t.Errorf("first applied value = %v, want 2 (the change that failed in history must not be applied)", value)
+			}
+			log.waitFor(t, tt.wantLevel, testTopic)
+			if calls := st.callCount(); calls != 1 {
+				t.Errorf("Apply calls = %d, want 1", calls)
+			}
+			if calls := history.callCount(); calls != 2 {
+				t.Errorf("Append calls = %d, want 2", calls)
+			}
+		})
+	}
 }
