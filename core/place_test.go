@@ -3,6 +3,7 @@ package core_test
 import (
 	"errors"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/CePseudoBE/gemel/core"
@@ -27,6 +28,9 @@ func TestValidatePlace(t *testing.T) {
 		{name: "empty asset", place: core.Place{Kind: core.PlaceModelNode, Node: core.ModelNode{Node: "K2.05"}}, wantErr: true},
 		{name: "empty node", place: core.Place{Kind: core.PlaceModelNode, Node: core.ModelNode{Asset: "k.glb"}}, wantErr: true},
 		{name: "unknown kind", place: core.Place{Kind: 9}, wantErr: true},
+		{name: "node name not UTF-8", place: core.Place{Kind: core.PlaceModelNode, Node: core.ModelNode{Asset: "k.glb", Node: "K\xff"}}, wantErr: true},
+		{name: "asset with a NUL", place: core.Place{Kind: core.PlaceModelNode, Node: core.ModelNode{Asset: "k\x00.glb", Node: "K2"}}, wantErr: true},
+		{name: "node name too long", place: core.Place{Kind: core.PlaceModelNode, Node: core.ModelNode{Asset: "k.glb", Node: strings.Repeat("n", core.MaxNameLen+1)}}, wantErr: true},
 		{name: "fields of another kind", place: core.Place{Kind: core.PlaceGPS, Local: core.Local{X: 1}}, wantErr: true},
 		{name: "fields without a kind", place: core.Place{GPS: core.GPS{Lat: 1}}, wantErr: true},
 	}

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -110,9 +112,20 @@ func ValidateEntity(e Entity) error {
 	return nil
 }
 
+// MaxNameLen is the longest relationship or model node name in bytes.
+const MaxNameLen = 256
+
+// isCleanName keeps names printable and bounded, since they end up in JSON, logs and file names.
+func isCleanName(s string) bool {
+	return len(s) <= MaxNameLen && utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
 func validateRelationship(e Entity, name string, target EntityID) error {
 	if err := ValidatePropertyName(name); err != nil {
 		return err
+	}
+	if !isCleanName(name) {
+		return fmt.Errorf("%w: name must be UTF-8 without control characters, at most %d bytes", ErrInvalidRelationship, MaxNameLen)
 	}
 	if _, ok := e.Properties[name]; ok || locationTaken(e, name) {
 		return ErrNameClash

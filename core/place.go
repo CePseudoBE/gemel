@@ -73,6 +73,9 @@ func ValidatePlace(p Place) error {
 		if p.Node.Asset == "" || p.Node.Node == "" {
 			return fmt.Errorf("%w: model node needs an asset and a node name", ErrInvalidPlace)
 		}
+		if !isCleanName(p.Node.Asset) || !isCleanName(p.Node.Node) {
+			return fmt.Errorf("%w: model node names must be UTF-8 without control characters, at most %d bytes", ErrInvalidPlace, MaxNameLen)
+		}
 	default:
 		return fmt.Errorf("%w: unknown kind %d", ErrInvalidPlace, p.Kind)
 	}

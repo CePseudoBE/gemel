@@ -331,6 +331,16 @@ func TestValidateEntity(t *testing.T) {
 			wantErr: core.ErrInvalidRelationship,
 		},
 		{
+			name:    "relationship name with a control character",
+			entity:  core.Entity{ID: room, Relationships: map[string]core.EntityID{"served\nBy": hvac}},
+			wantErr: core.ErrInvalidRelationship,
+		},
+		{
+			name:    "relationship name over the length limit",
+			entity:  core.Entity{ID: room, Relationships: map[string]core.EntityID{strings.Repeat("r", core.MaxNameLen+1): hvac}},
+			wantErr: core.ErrInvalidRelationship,
+		},
+		{
 			name:    "relationship to itself",
 			entity:  core.Entity{ID: room, Relationships: map[string]core.EntityID{core.IsPartOf: room}},
 			wantErr: core.ErrInvalidRelationship,
