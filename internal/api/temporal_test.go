@@ -249,3 +249,50 @@ func TestGetTemporalEntity(t *testing.T) {
 		})
 	}
 }
+
+// blockingHistory holds every Range call until release is closed, so a test can fill the query slots.
+type blockingHistory struct {
+	fakeHistory
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingHistory) Range(ctx context.Context, _ core.EntityID, _ string, _, _ time.Time, _ int) ([]store.Point, error) {
+	b.entered <- struct{}{}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+	}
+	return nil, nil
+}
+
+func TestGetTemporalEntityLimitsConcurrentQueries(t *testing.T) {
+	history := &blockingHistory{entered: make(chan struct{}), release: make(chan struct{})}
+	handler := api.New(&fakeStore{}, history, slog.New(slog.DiscardHandler))
+	url := "/ngsi-ld/v1/temporal/entities/urn:ngsi-ld:Room:K2.05?timerel=between&timeAt=2026-01-01T10:00:00Z&endTimeAt=2026-01-01T11:00:00Z&attrs=co2"
+	serve := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, url, nil))
+		return rec
+	}
+
+	done := make(chan int, 2)
+	for range 2 {
+		go func() { done <- serve().Code }()
+		<-history.entered
+	}
+	busy := serve()
+	if busy.Code != http.StatusServiceUnavailable || busy.Header().Get("Retry-After") == "" {
+		t.Errorf("third query: status %d, Retry-After %q; want 503 with Retry-After", busy.Code, busy.Header().Get("Retry-After"))
+	}
+	close(history.release)
+	for range 2 {
+		if code := <-done; code != http.StatusOK {
+			t.Errorf("held query status = %d, want 200", code)
+		}
+	}
+	go func() { <-history.entered }()
+	if code := serve().Code; code != http.StatusOK {
+		t.Errorf("query after release: status %d, want 200", code)
+	}
+}

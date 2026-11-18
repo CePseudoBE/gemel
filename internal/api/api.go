@@ -49,11 +49,13 @@ type handler struct {
 	entities store.EntityStore
 	history  store.HistoryStore
 	logger   *slog.Logger
+	// historySlots bounds concurrent history queries, which share the store with ingest writes.
+	historySlots chan struct{}
 }
 
 // New returns a handler for the NGSI-LD routes backed by entities and their history.
 func New(entities store.EntityStore, history store.HistoryStore, logger *slog.Logger) http.Handler {
-	h := handler{entities: entities, history: history, logger: logger}
+	h := handler{entities: entities, history: history, logger: logger, historySlots: make(chan struct{}, maxHistoryQueries)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ngsi-ld/v1/entities/{id}", h.getEntity)
 	mux.HandleFunc("GET /ngsi-ld/v1/temporal/entities/{id}", h.getTemporalEntity)

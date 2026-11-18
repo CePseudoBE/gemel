@@ -23,6 +23,8 @@ const (
 	maxHourlyRange = 400 * 24 * time.Hour
 	// http.Server's WriteTimeout does not cancel the request context, so store reads get their own deadline.
 	queryTimeout = 5 * time.Second
+	// SQLite has one connection, so long history reads would starve ingest writes past their timeout.
+	maxHistoryQueries = 2
 )
 
 var (
@@ -42,6 +44,16 @@ type temporalQuery struct {
 func (h handler) getTemporalEntity(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
 	defer cancel()
+	select {
+	case h.historySlots <- struct{}{}:
+		defer func() { <-h.historySlots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		h.writeJSON(ctx, w, http.StatusServiceUnavailable, problem{
+			Type: "about:blank", Title: "Too many history queries", Detail: "retry in a moment",
+		})
+		return
+	}
 	id, err := core.ParseEntityID(r.PathValue("id"))
 	if err != nil {
 		h.writeJSON(ctx, w, http.StatusBadRequest, badRequest("entity ID must be urn:ngsi-ld:<Type>:<id>"))
