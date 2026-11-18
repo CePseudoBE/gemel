@@ -42,6 +42,8 @@ func TestHourlyBucketAdd(t *testing.T) {
 		{name: "three values", values: []float64{400, 600, 500}, want: core.HourlyBucket{Hour: hour, Avg: 500, Min: 400, Max: 600, Count: 3}},
 		{name: "negative values", values: []float64{-2, -8}, want: core.HourlyBucket{Hour: hour, Avg: -5, Min: -8, Max: -2, Count: 2}},
 		{name: "equal values", values: []float64{3, 3, 3}, want: core.HourlyBucket{Hour: hour, Avg: 3, Min: 3, Max: 3, Count: 3}},
+		{name: "opposite float limits", values: []float64{-math.MaxFloat64, math.MaxFloat64}, want: core.HourlyBucket{Hour: hour, Avg: 0, Min: -math.MaxFloat64, Max: math.MaxFloat64, Count: 2}},
+		{name: "float limit twice", values: []float64{math.MaxFloat64, math.MaxFloat64}, want: core.HourlyBucket{Hour: hour, Avg: math.MaxFloat64, Min: math.MaxFloat64, Max: math.MaxFloat64, Count: 2}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

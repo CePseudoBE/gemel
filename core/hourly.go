@@ -22,8 +22,9 @@ func (b HourlyBucket) Add(v float64) HourlyBucket {
 		return HourlyBucket{Hour: b.Hour, Avg: v, Min: v, Max: v, Count: 1}
 	}
 	b.Count++
-	// Buckets store a mean, not a sum, so the mean is updated incrementally.
-	b.Avg += (v - b.Avg) / float64(b.Count)
+	// Buckets store a mean, not a sum, so it is updated in place; dividing each term first keeps it finite near the float limits.
+	n := float64(b.Count)
+	b.Avg += v/n - b.Avg/n
 	b.Min = min(b.Min, v)
 	b.Max = max(b.Max, v)
 	return b
