@@ -280,6 +280,24 @@ func TestValidateEntity(t *testing.T) {
 			wantErr: core.ErrInvalidText,
 		},
 		{
+			name: "valid place and anchor",
+			entity: core.Entity{
+				ID:     room,
+				Place:  core.Place{Kind: core.PlaceLocal, Local: core.Local{X: 2, Y: 3, Floor: 1}},
+				Anchor: core.Anchor{Origin: core.GPS{Lat: 50.8, Lon: 4.4}, FloorHeight: 3},
+			},
+		},
+		{
+			name:    "invalid place",
+			entity:  core.Entity{ID: room, Place: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 91}}},
+			wantErr: core.ErrInvalidPlace,
+		},
+		{
+			name:    "invalid anchor",
+			entity:  core.Entity{ID: room, Anchor: core.Anchor{Origin: core.GPS{Lat: 50, Lon: 4}}},
+			wantErr: core.ErrInvalidPlace,
+		},
+		{
 			name:   "valid relationships",
 			entity: core.Entity{ID: room, Relationships: map[string]core.EntityID{core.IsPartOf: floor, "servedBy": hvac}},
 		},

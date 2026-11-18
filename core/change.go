@@ -76,7 +76,7 @@ func validate(e Entity, c Change) error {
 	return validateProperty(c.Property)
 }
 
-// ValidateEntity reports the first invalid property or relationship of e; properties follow the rules Apply uses.
+// ValidateEntity reports the first invalid property, relationship, place or anchor of e; properties follow the rules Apply uses.
 func ValidateEntity(e Entity) error {
 	for name, p := range e.Properties {
 		if err := ValidatePropertyName(name); err != nil {
@@ -90,6 +90,12 @@ func ValidateEntity(e Entity) error {
 		if err := validateRelationship(e, name, target); err != nil {
 			return fmt.Errorf("relationship %q: %w", name, err)
 		}
+	}
+	if err := ValidatePlace(e.Place); err != nil {
+		return fmt.Errorf("place: %w", err)
+	}
+	if err := ValidateAnchor(e.Anchor); err != nil {
+		return fmt.Errorf("anchor: %w", err)
 	}
 	return nil
 }
