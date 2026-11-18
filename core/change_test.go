@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -263,6 +264,20 @@ func TestValidateEntity(t *testing.T) {
 			name:    "observedAt out of range",
 			entity:  withCO2(core.Property{Value: core.NumberValue(400), Unit: "ppm", ObservedAt: time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)}),
 			wantErr: core.ErrObservedAtOutOfRange,
+		},
+		{
+			name:   "text at the length limit",
+			entity: withCO2(core.Property{Value: core.TextValue(strings.Repeat("a", core.MaxTextLen)), ObservedAt: t0}),
+		},
+		{
+			name:    "text over the length limit",
+			entity:  withCO2(core.Property{Value: core.TextValue(strings.Repeat("a", core.MaxTextLen+1)), ObservedAt: t0}),
+			wantErr: core.ErrInvalidText,
+		},
+		{
+			name:    "text that is not UTF-8",
+			entity:  withCO2(core.Property{Value: core.TextValue("\xff"), ObservedAt: t0}),
+			wantErr: core.ErrInvalidText,
 		},
 		{
 			name:   "valid relationships",

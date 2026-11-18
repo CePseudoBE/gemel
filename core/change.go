@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrInvalidChange is the family of errors returned by Apply and ValidateEntity for malformed input.
@@ -26,11 +27,16 @@ var (
 	ErrNonFiniteValue = fmt.Errorf("%w: non-finite value", ErrInvalidChange)
 	// ErrObservedAtOutOfRange reports an observation time outside what Unix nanoseconds can hold, about 1678 to 2262.
 	ErrObservedAtOutOfRange = fmt.Errorf("%w: observation time out of range", ErrInvalidChange)
+	// ErrInvalidText reports a text value that is not valid UTF-8 or is longer than MaxTextLen bytes.
+	ErrInvalidText = fmt.Errorf("%w: invalid text", ErrInvalidChange)
 	// ErrInvalidRelationship reports a relationship without a target or pointing to its own entity.
 	ErrInvalidRelationship = fmt.Errorf("%w: invalid relationship", ErrInvalidChange)
 	// ErrNameClash reports a name used by both a property and a relationship of one entity.
 	ErrNameClash = fmt.Errorf("%w: name used by a property and a relationship", ErrInvalidChange)
 )
+
+// MaxTextLen is the longest text value in bytes.
+const MaxTextLen = 4096
 
 // Change is one reading of one property of one entity.
 type Change struct {
@@ -125,6 +131,9 @@ func validateProperty(p Property) error {
 		return fmt.Errorf("%w: %s", ErrObservedAtOutOfRange, p.ObservedAt)
 	case !isFinite(p.Value):
 		return ErrNonFiniteValue
+	}
+	if text, ok := p.Value.Text(); ok && (len(text) > MaxTextLen || !utf8.ValidString(text)) {
+		return fmt.Errorf("%w: not UTF-8 or longer than %d bytes", ErrInvalidText, MaxTextLen)
 	}
 	return nil
 }

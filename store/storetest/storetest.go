@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -41,6 +42,45 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("create stores a copy", c.createCopies)
 	t.Run("get returns a copy", c.getCopies)
 	t.Run("concurrent calls", c.concurrentCalls)
+	t.Run("text and boolean values", c.textAndBoolValues)
+	t.Run("property changes kind", c.propertyChangesKind)
+}
+
+func (c contract) textAndBoolValues(t *testing.T) {
+	s := c.newStore(t)
+	room := roomEntity(t, "K2.05")
+	room.Properties["name"] = core.Property{Value: core.TextValue("Lab K2.05"), ObservedAt: t0}
+	room.Properties["occupied"] = core.Property{Value: core.BoolValue(false), ObservedAt: t0}
+	room.Properties["note"] = core.Property{Value: core.TextValue(""), ObservedAt: t0}
+	if err := s.Create(t.Context(), room); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	assertProperties(t, mustGet(t, s, room.ID), room.Properties)
+
+	occupied := core.Property{Value: core.BoolValue(true), ObservedAt: t0.Add(time.Minute)}
+	status := core.Property{Value: core.TextValue("ok"), ObservedAt: t0.Add(time.Minute)}
+	mustApply(t, s,
+		core.Change{EntityID: room.ID, Name: "occupied", Property: occupied},
+		core.Change{EntityID: room.ID, Name: "status", Property: status},
+	)
+	want := maps.Clone(room.Properties)
+	want["occupied"] = occupied
+	want["status"] = status
+	assertProperties(t, mustGet(t, s, room.ID), want)
+}
+
+func (c contract) propertyChangesKind(t *testing.T) {
+	s, room := c.newRoom(t)
+	want := maps.Clone(room.Properties)
+	for i, v := range []core.Value{core.TextValue("high"), core.BoolValue(true), core.NumberValue(450)} {
+		p := core.Property{Value: v, ObservedAt: t0.Add(time.Duration(i+1) * time.Minute)}
+		mustApply(t, s, core.Change{EntityID: room.ID, Name: "state", Property: p})
+		want["state"] = p
+		assertProperties(t, mustGet(t, s, room.ID), want)
+	}
+	late := core.Property{Value: core.TextValue("late"), ObservedAt: t0}
+	mustApply(t, s, core.Change{EntityID: room.ID, Name: "state", Property: late})
+	assertProperties(t, mustGet(t, s, room.ID), want)
 }
 
 func (c contract) getMissing(t *testing.T) {
@@ -77,6 +117,8 @@ func (c contract) createInvalid(t *testing.T) {
 		{name: "infinity", property: property(math.Inf(1), "ppm", t0)},
 		{name: "out-of-range time", property: property(400, "ppm", time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC))},
 		{name: "empty value", property: core.Property{Unit: "ppm", ObservedAt: t0}},
+		{name: "text that is not UTF-8", property: core.Property{Value: core.TextValue("\xff"), ObservedAt: t0}},
+		{name: "text over the length limit", property: core.Property{Value: core.TextValue(strings.Repeat("a", core.MaxTextLen+1)), ObservedAt: t0}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -197,6 +239,7 @@ func (c contract) applyUnstorable(t *testing.T) {
 		{name: "negative infinity", property: property(math.Inf(-1), "ppm", t0.Add(time.Minute))},
 		{name: "before 1678", property: property(500, "ppm", time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC))},
 		{name: "after 2262", property: property(500, "ppm", time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC))},
+		{name: "text that is not UTF-8", property: core.Property{Value: core.TextValue("a\xffb"), ObservedAt: t0.Add(time.Minute)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

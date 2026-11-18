@@ -73,7 +73,7 @@ func (h handler) getEntity(w http.ResponseWriter, r *http.Request) {
 func normalized(e core.Entity) map[string]any {
 	body := make(map[string]any, len(e.Properties)+2)
 	for name, p := range e.Properties {
-		// shortcut: core.Value holds only numbers and the stores reject empty values; check ok once other kinds exist.
+		// shortcut: text and boolean values render as 0 until task 7 of M1 renders each kind; no source produces them yet.
 		value, _ := p.Value.Number()
 		body[name] = property{
 			Type:       "Property",

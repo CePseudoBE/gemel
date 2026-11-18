@@ -157,7 +157,7 @@ func requireEntity(ctx context.Context, tx *sql.Tx, id core.EntityID) error {
 
 func readProperties(ctx context.Context, tx *sql.Tx, id core.EntityID) (map[string]core.Property, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT s.property, s.unit, l.observed_at, l.value_num
+		SELECT s.property, s.unit, l.observed_at, l.value_num, l.value_json
 		FROM series s JOIN latest l ON l.series_id = s.id
 		WHERE s.entity_id = ?`, id.String())
 	if err != nil {
@@ -170,15 +170,16 @@ func readProperties(ctx context.Context, tx *sql.Tx, id core.EntityID) (map[stri
 			name, unit string
 			observedAt int64
 			number     sql.NullFloat64
+			encoded    sql.NullString
 		)
-		if err := rows.Scan(&name, &unit, &observedAt, &number); err != nil {
+		if err := rows.Scan(&name, &unit, &observedAt, &number, &encoded); err != nil {
 			return nil, fmt.Errorf("read properties of %s: %w", id, err)
 		}
-		p := core.Property{Unit: unit, ObservedAt: time.Unix(0, observedAt).UTC()}
-		if number.Valid {
-			p.Value = core.NumberValue(number.Float64)
+		value, err := decodeValue(number, encoded)
+		if err != nil {
+			return nil, fmt.Errorf("read %s of %s: %w", name, id, err)
 		}
-		properties[name] = p
+		properties[name] = core.Property{Value: value, Unit: unit, ObservedAt: time.Unix(0, observedAt).UTC()}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read properties of %s: %w", id, err)
@@ -187,17 +188,20 @@ func readProperties(ctx context.Context, tx *sql.Tx, id core.EntityID) (map[stri
 }
 
 func writeLatest(ctx context.Context, tx *sql.Tx, id core.EntityID, name string, p core.Property) error {
-	number, isNumber := p.Value.Number()
+	number, encoded, err := encodeValue(p.Value)
+	if err != nil {
+		return fmt.Errorf("write %s of %s: %w", name, id, err)
+	}
 	seriesID, err := ensureSeries(ctx, tx, id, name, p.Unit)
 	if err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO latest (series_id, observed_at, value_num) VALUES (?, ?, ?)
+		INSERT INTO latest (series_id, observed_at, value_num, value_json) VALUES (?, ?, ?, ?)
 		ON CONFLICT (series_id) DO UPDATE
 		SET observed_at = excluded.observed_at, value_num = excluded.value_num, value_json = excluded.value_json
 		WHERE excluded.observed_at > latest.observed_at`,
-		seriesID, p.ObservedAt.UnixNano(), sql.NullFloat64{Float64: number, Valid: isNumber})
+		seriesID, p.ObservedAt.UnixNano(), number, encoded)
 	if err != nil {
 		return fmt.Errorf("write %s of %s: %w", name, id, err)
 	}
