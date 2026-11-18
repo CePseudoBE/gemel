@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// ErrInvalidChange is the family of errors returned by Apply for a malformed change.
+// ErrInvalidChange is the family of errors returned by Apply and ValidateEntity for malformed input.
 var ErrInvalidChange = errors.New("invalid change")
 
 var (
@@ -26,6 +26,10 @@ var (
 	ErrNonFiniteValue = fmt.Errorf("%w: non-finite value", ErrInvalidChange)
 	// ErrObservedAtOutOfRange reports an observation time outside what Unix nanoseconds can hold, about 1678 to 2262.
 	ErrObservedAtOutOfRange = fmt.Errorf("%w: observation time out of range", ErrInvalidChange)
+	// ErrInvalidRelationship reports a relationship without a target or pointing to its own entity.
+	ErrInvalidRelationship = fmt.Errorf("%w: invalid relationship", ErrInvalidChange)
+	// ErrNameClash reports a name used by both a property and a relationship of one entity.
+	ErrNameClash = fmt.Errorf("%w: name used by a property and a relationship", ErrInvalidChange)
 )
 
 // Change is one reading of one property of one entity.
@@ -36,6 +40,7 @@ type Change struct {
 }
 
 // Apply returns e with c applied; a change not newer than the current value is ignored.
+// The result shares Relationships with e, which Apply never writes.
 func Apply(e Entity, c Change) (Entity, error) {
 	if err := validate(e, c); err != nil {
 		return Entity{}, err
@@ -59,10 +64,13 @@ func validate(e Entity, c Change) error {
 	if err := ValidatePropertyName(c.Name); err != nil {
 		return err
 	}
+	if _, ok := e.Relationships[c.Name]; ok {
+		return fmt.Errorf("%w: %q", ErrNameClash, c.Name)
+	}
 	return validateProperty(c.Property)
 }
 
-// ValidateEntity reports the first invalid property of e with the same rules Apply uses for a change.
+// ValidateEntity reports the first invalid property or relationship of e; properties follow the rules Apply uses.
 func ValidateEntity(e Entity) error {
 	for name, p := range e.Properties {
 		if err := ValidatePropertyName(name); err != nil {
@@ -71,6 +79,27 @@ func ValidateEntity(e Entity) error {
 		if err := validateProperty(p); err != nil {
 			return fmt.Errorf("property %q: %w", name, err)
 		}
+	}
+	for name, target := range e.Relationships {
+		if err := validateRelationship(e, name, target); err != nil {
+			return fmt.Errorf("relationship %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func validateRelationship(e Entity, name string, target EntityID) error {
+	if err := ValidatePropertyName(name); err != nil {
+		return err
+	}
+	if _, ok := e.Properties[name]; ok {
+		return ErrNameClash
+	}
+	switch target {
+	case EntityID{}:
+		return fmt.Errorf("%w: no target", ErrInvalidRelationship)
+	case e.ID:
+		return fmt.Errorf("%w: points to itself", ErrInvalidRelationship)
 	}
 	return nil
 }

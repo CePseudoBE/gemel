@@ -67,10 +67,14 @@ func (id *EntityID) UnmarshalText(text []byte) error {
 	return nil
 }
 
-// Entity is a real thing with a stable ID and its current properties.
+// IsPartOf is the relationship that builds the spatial hierarchy: site, building, floor, room, device.
+const IsPartOf = "isPartOf"
+
+// Entity is a real thing with a stable ID, its current properties and its relationships to other entities.
 type Entity struct {
-	ID         EntityID
-	Properties map[string]Property
+	ID            EntityID
+	Properties    map[string]Property
+	Relationships map[string]EntityID
 }
 
 // Property is a value on an entity with its unit and observation time.

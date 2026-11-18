@@ -214,6 +214,8 @@ func TestApplyDoesNotMutateInput(t *testing.T) {
 
 func TestValidateEntity(t *testing.T) {
 	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	floor := mustParseID(t, "urn:ngsi-ld:Floor:K2")
+	hvac := mustParseID(t, "urn:ngsi-ld:Device:ahu-1")
 	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	valid := core.Property{Value: core.NumberValue(400), Unit: "ppm", ObservedAt: t0}
 	withCO2 := func(p core.Property) core.Entity {
@@ -262,6 +264,39 @@ func TestValidateEntity(t *testing.T) {
 			entity:  withCO2(core.Property{Value: core.NumberValue(400), Unit: "ppm", ObservedAt: time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)}),
 			wantErr: core.ErrObservedAtOutOfRange,
 		},
+		{
+			name:   "valid relationships",
+			entity: core.Entity{ID: room, Relationships: map[string]core.EntityID{core.IsPartOf: floor, "servedBy": hvac}},
+		},
+		{
+			name:    "empty relationship name",
+			entity:  core.Entity{ID: room, Relationships: map[string]core.EntityID{"": floor}},
+			wantErr: core.ErrEmptyName,
+		},
+		{
+			name:    "reserved relationship name",
+			entity:  core.Entity{ID: room, Relationships: map[string]core.EntityID{"id": floor}},
+			wantErr: core.ErrReservedName,
+		},
+		{
+			name:    "zero relationship target",
+			entity:  core.Entity{ID: room, Relationships: map[string]core.EntityID{core.IsPartOf: {}}},
+			wantErr: core.ErrInvalidRelationship,
+		},
+		{
+			name:    "relationship to itself",
+			entity:  core.Entity{ID: room, Relationships: map[string]core.EntityID{core.IsPartOf: room}},
+			wantErr: core.ErrInvalidRelationship,
+		},
+		{
+			name: "name used by a property and a relationship",
+			entity: core.Entity{
+				ID:            room,
+				Properties:    map[string]core.Property{"servedBy": valid},
+				Relationships: map[string]core.EntityID{"servedBy": hvac},
+			},
+			wantErr: core.ErrNameClash,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -301,5 +336,29 @@ func TestValidatePropertyName(t *testing.T) {
 				t.Fatalf("ValidatePropertyName(%q) = %v, want %v", tt.property, err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestApplyWithRelationships(t *testing.T) {
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	floor := mustParseID(t, "urn:ngsi-ld:Floor:K2")
+	t0 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	reading := core.Property{Value: core.NumberValue(400), Unit: "ppm", ObservedAt: t0}
+	entity := core.Entity{ID: room, Relationships: map[string]core.EntityID{core.IsPartOf: floor}}
+
+	got, err := core.Apply(entity, core.Change{EntityID: room, Name: "co2", Property: reading})
+	if err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if !maps.Equal(got.Relationships, entity.Relationships) {
+		t.Errorf("Relationships = %v, want %v", got.Relationships, entity.Relationships)
+	}
+
+	_, err = core.Apply(entity, core.Change{EntityID: room, Name: core.IsPartOf, Property: reading})
+	if !errors.Is(err, core.ErrNameClash) {
+		t.Errorf("Apply() on a relationship name error = %v, want ErrNameClash", err)
+	}
+	if len(entity.Properties) != 0 || !maps.Equal(entity.Relationships, map[string]core.EntityID{core.IsPartOf: floor}) {
+		t.Errorf("input mutated: %+v", entity)
 	}
 }
