@@ -253,7 +253,7 @@ func readRelationships(ctx context.Context, tx *sql.Tx, id core.EntityID) (map[s
 		return nil, fmt.Errorf("read relationships of %s: %w", id, err)
 	}
 	defer rows.Close()
-	relationships := make(map[string]core.EntityID)
+	var relationships map[string]core.EntityID
 	for rows.Next() {
 		var name, target string
 		if err := rows.Scan(&name, &target); err != nil {
@@ -262,6 +262,9 @@ func readRelationships(ctx context.Context, tx *sql.Tx, id core.EntityID) (map[s
 		targetID, err := core.ParseEntityID(target)
 		if err != nil {
 			return nil, fmt.Errorf("read relationship %s of %s: %w", name, id, err)
+		}
+		if relationships == nil {
+			relationships = make(map[string]core.EntityID)
 		}
 		relationships[name] = targetID
 	}

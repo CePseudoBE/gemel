@@ -15,8 +15,8 @@ type Point struct {
 
 // HistoryStore keeps every reading of every property and its hourly rollups.
 type HistoryStore interface {
-	// Append stores changes, all or none; a reading already stored for the same entity, property and
-	// observation time is kept and the new one ignored, and an unknown entity fails with ErrNotFound.
+	// Append stores changes, all or none: an invalid change fails with core.ErrInvalidChange and an unknown entity
+	// with ErrNotFound; a reading already stored for the same entity, property and observation time is kept and the new one ignored.
 	Append(ctx context.Context, changes []core.Change) error
 	// Range returns at most limit readings observed in [from, to), earliest first; an unknown property yields none
 	// and an unknown entity fails with ErrNotFound.

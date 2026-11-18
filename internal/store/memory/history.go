@@ -38,7 +38,7 @@ func (s *Store) Append(_ context.Context, changes []core.Change) error {
 func (s *Store) appendReading(c core.Change) {
 	key := seriesKey{id: c.EntityID, property: c.Name}
 	points := s.history[key]
-	at := c.Property.ObservedAt
+	at := c.Property.ObservedAt.UTC()
 	i, found := slices.BinarySearchFunc(points, at, func(p store.Point, t time.Time) int { return p.ObservedAt.Compare(t) })
 	if found {
 		return

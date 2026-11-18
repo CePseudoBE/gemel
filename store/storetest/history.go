@@ -32,6 +32,7 @@ func RunHistoryStore(t *testing.T, newStores func(t *testing.T) (store.EntitySto
 	t.Run("hourly bounds", c.hourlyBounds)
 	t.Run("hours are UTC hours", c.utcHours)
 	t.Run("empty append", c.emptyAppend)
+	t.Run("append leaves the current values alone", c.appendKeepsEntity)
 	t.Run("text and boolean readings", c.textAndBool)
 	t.Run("properties and entities kept apart", c.keptApart)
 	t.Run("invalid change rejects the whole batch", c.invalidBatch)
@@ -147,6 +148,19 @@ func (c historyContract) utcHours(t *testing.T) {
 	assertPoints(t, mustRange(t, h, room, "co2", t0, t0.Add(time.Hour)), []store.Point{point(400, t0.Add(10*time.Minute))})
 }
 
+func (c historyContract) appendKeepsEntity(t *testing.T) {
+	entities, h := c.newStores(t)
+	room := mustCreate(t, entities, "urn:ngsi-ld:Room:K2.05")
+	mustAppend(t, h, reading(room, "co2", 400, t0))
+	got, err := entities.Get(t.Context(), room)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	if len(got.Properties) != 0 {
+		t.Errorf("Properties after Append = %v, want none: history does not set current values", got.Properties)
+	}
+}
+
 func (c historyContract) emptyAppend(t *testing.T) {
 	h, room := c.newRoom(t)
 	mustAppend(t, h)
@@ -186,6 +200,20 @@ func (c historyContract) invalidBatch(t *testing.T) {
 		{name: "empty name", change: func(room core.EntityID) core.Change { return reading(room, "", 1, t0) }},
 		{name: "reserved name", change: func(room core.EntityID) core.Change { return reading(room, "type", 1, t0) }},
 		{name: "name with a control character", change: func(room core.EntityID) core.Change { return reading(room, "co2\n", 1, t0) }},
+		{name: "unit with a control character", change: func(room core.EntityID) core.Change {
+			c := reading(room, "co2", 1, t0)
+			c.Property.Unit = "pp\x00m"
+			return c
+		}},
+		{name: "empty value", change: func(room core.EntityID) core.Change {
+			return core.Change{EntityID: room, Name: "co2", Property: core.Property{ObservedAt: t0}}
+		}},
+		{name: "text that is not UTF-8", change: func(room core.EntityID) core.Change {
+			return core.Change{EntityID: room, Name: "co2", Property: core.Property{Value: core.TextValue("\xff"), ObservedAt: t0}}
+		}},
+		{name: "text over the length limit", change: func(room core.EntityID) core.Change {
+			return core.Change{EntityID: room, Name: "co2", Property: core.Property{Value: core.TextValue(strings.Repeat("a", core.MaxTextLen+1)), ObservedAt: t0}}
+		}},
 		{name: "NaN", change: func(room core.EntityID) core.Change { return reading(room, "co2", math.NaN(), t0) }},
 		{name: "zero time", change: func(room core.EntityID) core.Change { return reading(room, "co2", 1, time.Time{}) }},
 		{name: "after 2262", change: func(room core.EntityID) core.Change {
