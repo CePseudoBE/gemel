@@ -86,8 +86,20 @@ func (s *Store) Get(ctx context.Context, id core.EntityID) (core.Entity, error) 
 		return core.Entity{}, fmt.Errorf("begin: %w", err)
 	}
 	defer rollback(tx)
+	e, err := readEntityHeader(ctx, tx, id)
+	if err != nil {
+		return core.Entity{}, err
+	}
+	e.Properties, err = readProperties(ctx, tx, id)
+	if err != nil {
+		return core.Entity{}, err
+	}
+	return e, nil
+}
+
+func readEntityHeader(ctx context.Context, tx *sql.Tx, id core.EntityID) (core.Entity, error) {
 	var encodedPlace sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT place FROM entities WHERE id = ?`, id.String()).Scan(&encodedPlace)
+	err := tx.QueryRowContext(ctx, `SELECT place FROM entities WHERE id = ?`, id.String()).Scan(&encodedPlace)
 	if errors.Is(err, sql.ErrNoRows) {
 		return core.Entity{}, fmt.Errorf("%w: %s", store.ErrNotFound, id)
 	}
@@ -98,15 +110,11 @@ func (s *Store) Get(ctx context.Context, id core.EntityID) (core.Entity, error) 
 	if err != nil {
 		return core.Entity{}, fmt.Errorf("read entity %s: %w", id, err)
 	}
-	properties, err := readProperties(ctx, tx, id)
-	if err != nil {
-		return core.Entity{}, err
-	}
 	relationships, err := readRelationships(ctx, tx, id)
 	if err != nil {
 		return core.Entity{}, err
 	}
-	return core.Entity{ID: id, Properties: properties, Relationships: relationships, Place: place, Anchor: anchor}, nil
+	return core.Entity{ID: id, Relationships: relationships, Place: place, Anchor: anchor}, nil
 }
 
 // Create stores e with its properties, relationships, place and anchor.
@@ -155,15 +163,12 @@ func (s *Store) Apply(ctx context.Context, changes []core.Change) error {
 	}
 	defer rollback(tx)
 	for _, c := range changes {
-		if err := requireEntity(ctx, tx, c.EntityID); err != nil {
-			return err
-		}
-		relationships, err := readRelationships(ctx, tx, c.EntityID)
+		e, err := readEntityHeader(ctx, tx, c.EntityID)
 		if err != nil {
 			return err
 		}
 		// Applying without properties runs only core's change validation; the late-data rule lives in writeLatest.
-		if _, err := core.Apply(core.Entity{ID: c.EntityID, Relationships: relationships}, c); err != nil {
+		if _, err := core.Apply(e, c); err != nil {
 			return fmt.Errorf("apply %s: %w", c.EntityID, err)
 		}
 		if err := writeLatest(ctx, tx, c.EntityID, c.Name, c.Property); err != nil {

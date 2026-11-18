@@ -298,6 +298,20 @@ func TestValidateEntity(t *testing.T) {
 			wantErr: core.ErrInvalidPlace,
 		},
 		{
+			name:   "location property without a GPS place",
+			entity: core.Entity{ID: room, Properties: map[string]core.Property{core.Location: valid}},
+		},
+		{
+			name:    "location property with a GPS place",
+			entity:  core.Entity{ID: room, Properties: map[string]core.Property{core.Location: valid}, Place: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 50.8, Lon: 4.4}}},
+			wantErr: core.ErrNameClash,
+		},
+		{
+			name:    "location relationship with a GPS place",
+			entity:  core.Entity{ID: room, Relationships: map[string]core.EntityID{core.Location: floor}, Place: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 50.8, Lon: 4.4}}},
+			wantErr: core.ErrNameClash,
+		},
+		{
 			name:   "valid relationships",
 			entity: core.Entity{ID: room, Relationships: map[string]core.EntityID{core.IsPartOf: floor, "servedBy": hvac}},
 		},
@@ -393,5 +407,28 @@ func TestApplyWithRelationships(t *testing.T) {
 	}
 	if len(entity.Properties) != 0 || !maps.Equal(entity.Relationships, map[string]core.EntityID{core.IsPartOf: floor}) {
 		t.Errorf("input mutated: %+v", entity)
+	}
+}
+
+func TestApplyLocationWithGPSPlace(t *testing.T) {
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	reading := core.Property{Value: core.NumberValue(1), ObservedAt: time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)}
+	change := core.Change{EntityID: room, Name: core.Location, Property: reading}
+	tests := []struct {
+		name    string
+		place   core.Place
+		wantErr error
+	}{
+		{name: "GPS place", place: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 50.8, Lon: 4.4}}, wantErr: core.ErrNameClash},
+		{name: "local place", place: core.Place{Kind: core.PlaceLocal, Local: core.Local{X: 1}}},
+		{name: "no place"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := core.Apply(core.Entity{ID: room, Place: tt.place}, change)
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("Apply() error = %v, want %v", err, tt.wantErr)
+			}
+		})
 	}
 }

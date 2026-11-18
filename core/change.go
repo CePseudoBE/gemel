@@ -31,8 +31,8 @@ var (
 	ErrInvalidText = fmt.Errorf("%w: invalid text", ErrInvalidChange)
 	// ErrInvalidRelationship reports a relationship without a target or pointing to its own entity.
 	ErrInvalidRelationship = fmt.Errorf("%w: invalid relationship", ErrInvalidChange)
-	// ErrNameClash reports a name used by both a property and a relationship of one entity.
-	ErrNameClash = fmt.Errorf("%w: name used by a property and a relationship", ErrInvalidChange)
+	// ErrNameClash reports a name used by more than one attribute of an entity: a property, a relationship or the GPS location.
+	ErrNameClash = fmt.Errorf("%w: name used by two attributes", ErrInvalidChange)
 )
 
 // MaxTextLen is the longest text value in bytes.
@@ -70,10 +70,17 @@ func validate(e Entity, c Change) error {
 	if err := ValidatePropertyName(c.Name); err != nil {
 		return err
 	}
-	if _, ok := e.Relationships[c.Name]; ok {
+	if _, ok := e.Relationships[c.Name]; ok || locationTaken(e, c.Name) {
 		return fmt.Errorf("%w: %q", ErrNameClash, c.Name)
 	}
 	return validateProperty(c.Property)
+}
+
+// Location is the NGSI-LD attribute that carries a GPS place, so an entity with one cannot use it for a property or relationship.
+const Location = "location"
+
+func locationTaken(e Entity, name string) bool {
+	return name == Location && e.Place.Kind == PlaceGPS
 }
 
 // ValidateEntity reports the first invalid property, relationship, place or anchor of e; properties follow the rules Apply uses.
@@ -81,6 +88,9 @@ func ValidateEntity(e Entity) error {
 	for name, p := range e.Properties {
 		if err := ValidatePropertyName(name); err != nil {
 			return fmt.Errorf("property %q: %w", name, err)
+		}
+		if locationTaken(e, name) {
+			return fmt.Errorf("property %q: %w", name, ErrNameClash)
 		}
 		if err := validateProperty(p); err != nil {
 			return fmt.Errorf("property %q: %w", name, err)
@@ -104,7 +114,7 @@ func validateRelationship(e Entity, name string, target EntityID) error {
 	if err := ValidatePropertyName(name); err != nil {
 		return err
 	}
-	if _, ok := e.Properties[name]; ok {
+	if _, ok := e.Properties[name]; ok || locationTaken(e, name) {
 		return ErrNameClash
 	}
 	switch target {

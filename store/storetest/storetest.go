@@ -52,6 +52,42 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("create then get places", c.places)
 	t.Run("apply leaves the place untouched", c.applyKeepsPlace)
 	t.Run("invalid place is rejected", c.invalidPlace)
+	t.Run("location is taken by a GPS place", c.locationTakenByGPS)
+}
+
+func (c contract) locationTakenByGPS(t *testing.T) {
+	s := c.newStore(t)
+	room := roomEntity(t, "K2.05")
+	room.Place = core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 50.8, Lon: 4.4}}
+	if err := s.Create(t.Context(), room); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	change := core.Change{EntityID: room.ID, Name: core.Location, Property: property(1, "", t0.Add(time.Minute))}
+	if err := s.Apply(t.Context(), []core.Change{change}); !errors.Is(err, core.ErrNameClash) {
+		t.Errorf("Apply() error = %v, want ErrNameClash", err)
+	}
+	assertProperties(t, mustGet(t, s, room.ID), room.Properties)
+
+	other := roomEntity(t, "K2.06")
+	other.Place = room.Place
+	other.Properties[core.Location] = property(1, "", t0)
+	if err := s.Create(t.Context(), other); !errors.Is(err, core.ErrNameClash) {
+		t.Errorf("Create() with a location property error = %v, want ErrNameClash", err)
+	}
+
+	linked := core.Entity{
+		ID:            mustParseID(t, "urn:ngsi-ld:Room:K2.07"),
+		Place:         room.Place,
+		Relationships: map[string]core.EntityID{core.Location: room.ID},
+	}
+	if err := s.Create(t.Context(), linked); !errors.Is(err, core.ErrNameClash) {
+		t.Errorf("Create() with a location relationship error = %v, want ErrNameClash", err)
+	}
+	for _, id := range []core.EntityID{other.ID, linked.ID} {
+		if _, err := s.Get(t.Context(), id); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("Get(%s) error = %v, want ErrNotFound", id, err)
+		}
+	}
 }
 
 func (c contract) places(t *testing.T) {

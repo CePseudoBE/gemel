@@ -14,7 +14,7 @@ function cell(text) {
 function render(entity) {
   rows.replaceChildren();
   for (const [name, property] of Object.entries(entity)) {
-    if (property === null || typeof property !== "object") {
+    if (property?.type !== "Property") {
       continue;
     }
     const tr = document.createElement("tr");

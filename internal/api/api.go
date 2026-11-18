@@ -18,10 +18,25 @@ const problemTypeBase = "https://uri.etsi.org/ngsi-ld/errors/"
 var internalError = problem{Type: problemTypeBase + "InternalError", Title: "Internal error"}
 
 type property struct {
-	Type       string  `json:"type"`
-	Value      float64 `json:"value"`
-	UnitCode   string  `json:"unitCode,omitempty"`
-	ObservedAt string  `json:"observedAt"`
+	Type       string `json:"type"`
+	Value      any    `json:"value"`
+	UnitCode   string `json:"unitCode,omitempty"`
+	ObservedAt string `json:"observedAt"`
+}
+
+type relationship struct {
+	Type   string `json:"type"`
+	Object string `json:"object"`
+}
+
+type geoProperty struct {
+	Type  string   `json:"type"`
+	Value geoPoint `json:"value"`
+}
+
+type geoPoint struct {
+	Type        string    `json:"type"`
+	Coordinates []float64 `json:"coordinates"`
 }
 
 type problem struct {
@@ -71,20 +86,45 @@ func (h handler) getEntity(w http.ResponseWriter, r *http.Request) {
 }
 
 func normalized(e core.Entity) map[string]any {
-	body := make(map[string]any, len(e.Properties)+2)
+	body := make(map[string]any, len(e.Properties)+len(e.Relationships)+3)
 	for name, p := range e.Properties {
-		// shortcut: text and boolean values render as 0 until task 7 of M1 renders each kind; no source produces them yet.
-		value, _ := p.Value.Number()
 		body[name] = property{
 			Type:       "Property",
-			Value:      value,
+			Value:      jsonValue(p.Value),
 			UnitCode:   p.Unit,
 			ObservedAt: p.ObservedAt.UTC().Format(time.RFC3339Nano),
 		}
 	}
+	for name, target := range e.Relationships {
+		body[name] = relationship{Type: "Relationship", Object: target.String()}
+	}
+	if e.Place.Kind == core.PlaceGPS {
+		body[core.Location] = geoProperty{Type: "GeoProperty", Value: geoPoint{Type: "Point", Coordinates: coordinates(e.Place.GPS)}}
+	}
 	body["id"] = e.ID.String()
 	body["type"] = e.ID.Type()
 	return body
+}
+
+func jsonValue(v core.Value) any {
+	if n, ok := v.Number(); ok {
+		return n
+	}
+	if s, ok := v.Text(); ok {
+		return s
+	}
+	if b, ok := v.Bool(); ok {
+		return b
+	}
+	return nil
+}
+
+// coordinates follows GeoJSON, which puts longitude first and leaves out an altitude of zero.
+func coordinates(g core.GPS) []float64 {
+	if g.Alt == 0 {
+		return []float64{g.Lon, g.Lat}
+	}
+	return []float64{g.Lon, g.Lat, g.Alt}
 }
 
 // writeJSON encodes before writing the header, so an encoding failure still yields a 500.

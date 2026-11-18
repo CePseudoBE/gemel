@@ -97,6 +97,59 @@ func TestGetEntity(t *testing.T) {
 			},
 		},
 		{
+			name: "text, boolean, relationships and GPS place",
+			store: &fakeStore{entities: map[core.EntityID]core.Entity{roomID: {
+				ID: roomID,
+				Properties: map[string]core.Property{
+					"name":     {Value: core.TextValue("Lab K2.05"), ObservedAt: observedAt},
+					"occupied": {Value: core.BoolValue(false), ObservedAt: observedAt},
+				},
+				Relationships: map[string]core.EntityID{core.IsPartOf: mustParseID(t, "urn:ngsi-ld:Floor:K2")},
+				Place:         core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 50.8, Lon: 4.4}},
+			}}},
+			path:       "/ngsi-ld/v1/entities/urn:ngsi-ld:Room:K2.05",
+			wantStatus: http.StatusOK,
+			wantBody: map[string]any{
+				"id":       "urn:ngsi-ld:Room:K2.05",
+				"type":     "Room",
+				"name":     map[string]any{"type": "Property", "value": "Lab K2.05", "observedAt": "2026-01-01T10:00:00Z"},
+				"occupied": map[string]any{"type": "Property", "value": false, "observedAt": "2026-01-01T10:00:00Z"},
+				"isPartOf": map[string]any{"type": "Relationship", "object": "urn:ngsi-ld:Floor:K2"},
+				"location": map[string]any{
+					"type":  "GeoProperty",
+					"value": map[string]any{"type": "Point", "coordinates": []any{4.4, 50.8}},
+				},
+			},
+		},
+		{
+			name: "GPS place with altitude",
+			store: &fakeStore{entities: map[core.EntityID]core.Entity{roomID: {
+				ID:    roomID,
+				Place: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 50.8, Lon: 4.4, Alt: 92.5}},
+			}}},
+			path:       "/ngsi-ld/v1/entities/urn:ngsi-ld:Room:K2.05",
+			wantStatus: http.StatusOK,
+			wantBody: map[string]any{
+				"id":   "urn:ngsi-ld:Room:K2.05",
+				"type": "Room",
+				"location": map[string]any{
+					"type":  "GeoProperty",
+					"value": map[string]any{"type": "Point", "coordinates": []any{4.4, 50.8, 92.5}},
+				},
+			},
+		},
+		{
+			name: "local and model node places are not rendered",
+			store: &fakeStore{entities: map[core.EntityID]core.Entity{roomID: {
+				ID:     roomID,
+				Place:  core.Place{Kind: core.PlaceLocal, Local: core.Local{X: 1, Y: 2}},
+				Anchor: core.Anchor{Origin: core.GPS{Lat: 50, Lon: 4}, FloorHeight: 3},
+			}}},
+			path:       "/ngsi-ld/v1/entities/urn:ngsi-ld:Room:K2.05",
+			wantStatus: http.StatusOK,
+			wantBody:   map[string]any{"id": "urn:ngsi-ld:Room:K2.05", "type": "Room"},
+		},
+		{
 			name:          "unknown entity",
 			store:         &fakeStore{},
 			path:          "/ngsi-ld/v1/entities/urn:ngsi-ld:Room:K9.99",
