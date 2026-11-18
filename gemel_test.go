@@ -201,6 +201,14 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 		{"empty property", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Property = "" }},
 		{"reserved property", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Property = "type" }},
 		{"no mappings", func(_ *testing.T, c *gemel.Config) { c.Mappings = nil }},
+		{"invalid model entity", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Model = []core.Entity{{ID: mustEntityID(t, "urn:ngsi-ld:Floor:k2"), Place: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 91}}}}
+		}},
+		{"model parent missing", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Model = []core.Entity{modelRoom(t, mustEntityID(t, "urn:ngsi-ld:Floor:missing"), 1)}
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -311,4 +319,99 @@ func TestServeReturnsIngestError(t *testing.T) {
 		t.Fatal("Serve did not return after ingest failed")
 	}
 	requireClosed(t, addr)
+}
+
+func modelBuilding(t *testing.T, floorHeight float64) core.Entity {
+	t.Helper()
+	return core.Entity{ID: mustEntityID(t, "urn:ngsi-ld:Building:k"), Anchor: core.Anchor{Origin: core.GPS{Lat: 50, Lon: 4}, FloorHeight: floorHeight}}
+}
+
+func modelRoom(t *testing.T, floor core.EntityID, x float64) core.Entity {
+	t.Helper()
+	return core.Entity{
+		ID:            mustEntityID(t, "urn:ngsi-ld:Room:k206"),
+		Relationships: map[string]core.EntityID{core.IsPartOf: floor},
+		Place:         core.Place{Kind: core.PlaceLocal, Local: core.Local{X: x}},
+	}
+}
+
+func TestNewCreatesTheModel(t *testing.T) {
+	srv, brokerURL := startBroker(t)
+	cfg := validConfig(t, brokerURL)
+	floor := mustEntityID(t, "urn:ngsi-ld:Floor:k2")
+	room := modelRoom(t, floor, 1)
+	cfg.Model = []core.Entity{{ID: floor}, room}
+	cfg.Mappings = append(cfg.Mappings, gemel.Mapping{Topic: "sensors/k206/co2", EntityID: room.ID, Property: "co2", Unit: "PPM"})
+	g := newGemel(t, cfg)
+	addr, cancel, done := serveInBackground(t, g)
+	poll(t, "a subscriber on sensors/k206/co2", func() bool {
+		return len(srv.Topics.Subscribers("sensors/k206/co2").Subscriptions) > 0
+	})
+
+	resp, err := http.Get("http://" + addr + "/ngsi-ld/v1/entities/urn:ngsi-ld:Room:k206")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		IsPartOf struct {
+			Object string `json:"object"`
+		} `json:"isPartOf"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.IsPartOf.Object != floor.String() {
+		t.Errorf("isPartOf = %q, want %s", body.IsPartOf.Object, floor)
+	}
+	cancel()
+	requireServeReturnsNil(t, done)
+}
+
+func TestNewWarnsWhenTheStoredEntityDiffersFromTheModel(t *testing.T) {
+	cfg := validConfig(t, "tcp://127.0.0.1:1883")
+	floor := mustEntityID(t, "urn:ngsi-ld:Floor:k2")
+	cfg.Model = []core.Entity{modelBuilding(t, 3), {ID: floor}, modelRoom(t, floor, 1)}
+	g, err := gemel.New(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	withProperty := modelRoom(t, floor, 1)
+	withProperty.Properties = map[string]core.Property{"name": {Value: core.TextValue("Lab"), ObservedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}}
+	relinked := modelRoom(t, floor, 1)
+	relinked.Relationships["servedBy"] = mustEntityID(t, "urn:ngsi-ld:Device:ahu-1")
+	tests := []struct {
+		name     string
+		building core.Entity
+		room     core.Entity
+		want     string
+	}{
+		{name: "same model", building: modelBuilding(t, 3), room: modelRoom(t, floor, 1)},
+		{name: "new property only", building: modelBuilding(t, 3), room: withProperty},
+		{name: "moved room", building: modelBuilding(t, 3), room: modelRoom(t, floor, 2), want: "urn:ngsi-ld:Room:k206"},
+		{name: "new relationship", building: modelBuilding(t, 3), room: relinked, want: "urn:ngsi-ld:Room:k206"},
+		{name: "changed anchor", building: modelBuilding(t, 3.5), room: modelRoom(t, floor, 1), want: "urn:ngsi-ld:Building:k"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs strings.Builder
+			cfg.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			cfg.Model = []core.Entity{tt.building, {ID: floor}, tt.room}
+			g, err := gemel.New(t.Context(), cfg)
+			if err != nil {
+				t.Fatalf("New() with a changed model error = %v", err)
+			}
+			if err := g.Close(); err != nil {
+				t.Fatal(err)
+			}
+			warnings := strings.Count(logs.String(), "level=WARN")
+			if tt.want == "" && warnings != 0 || tt.want != "" && (warnings != 1 || !strings.Contains(logs.String(), tt.want)) {
+				t.Errorf("logs = %q, want one warning naming %q (none if empty)", logs.String(), tt.want)
+			}
+		})
+	}
 }

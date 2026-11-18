@@ -16,6 +16,8 @@ import (
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/hooks/auth"
 	"github.com/mochi-mqtt/server/v2/listeners"
+
+	"github.com/CePseudoBE/gemel"
 )
 
 const testDeadline = 10 * time.Second
@@ -144,5 +146,80 @@ func TestRunVersion(t *testing.T) {
 	}
 	if !strings.HasPrefix(out.String(), "gemel dev") {
 		t.Errorf("version output = %q", out.String())
+	}
+}
+
+func writeModelConfig(t *testing.T, model string) string {
+	t.Helper()
+	dir := t.TempDir()
+	modelPath := filepath.Join(dir, "building.yaml")
+	if err := os.WriteFile(modelPath, []byte(model), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "gemel.yaml")
+	content := validYAML + "model: " + filepath.ToSlash(modelPath) + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoadConfigReadsTheModelFile(t *testing.T) {
+	path := writeModelConfig(t, "entities:\n  - id: urn:ngsi-ld:Floor:k2\n  - id: urn:ngsi-ld:Room:k205\n    relationships: {isPartOf: urn:ngsi-ld:Floor:k2}\n")
+	cfg, err := loadConfig(path, time.Now())
+	if err != nil {
+		t.Fatalf("loadConfig() error = %v", err)
+	}
+	if len(cfg.Gemel.Model) != 2 || cfg.Gemel.Model[0].ID.String() != "urn:ngsi-ld:Floor:k2" {
+		t.Errorf("Model = %+v, want the floor then the room", cfg.Gemel.Model)
+	}
+}
+
+func TestLoadConfigResolvesTheModelFromTheConfigFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "building.yaml"), []byte("entities:\n  - id: urn:ngsi-ld:Room:k205\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "gemel.yaml")
+	if err := os.WriteFile(path, []byte(validYAML+"model: building.yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(path, time.Now())
+	if err != nil {
+		t.Fatalf("loadConfig() error = %v", err)
+	}
+	if len(cfg.Gemel.Model) != 1 {
+		t.Errorf("Model = %+v, want the room from the config folder", cfg.Gemel.Model)
+	}
+}
+
+func TestLoadConfigRejectsABadModelFile(t *testing.T) {
+	tests := []struct {
+		name  string
+		model string
+	}{
+		{name: "invalid entity", model: "entities:\n  - id: room\n"},
+		{name: "unknown field", model: "entities:\n  - id: urn:ngsi-ld:Room:a\n    colour: red\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := loadConfig(writeModelConfig(t, tt.model), time.Now())
+			if !errors.Is(err, gemel.ErrInvalidConfig) {
+				t.Errorf("loadConfig() error = %v, want ErrInvalidConfig", err)
+			}
+		})
+	}
+}
+
+func TestLoadConfigMissingModelFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gemel.yaml")
+	content := validYAML + "model: " + filepath.ToSlash(filepath.Join(dir, "missing.yaml")) + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadConfig(path, time.Now())
+	if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, gemel.ErrInvalidConfig) {
+		t.Errorf("loadConfig() error = %v, want fs.ErrNotExist and ErrInvalidConfig", err)
 	}
 }

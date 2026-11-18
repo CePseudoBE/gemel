@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -42,6 +43,9 @@ type Mapping struct {
 type Config struct {
 	SQLitePath string
 	BrokerURL  string
+	// Model holds the entities of a building model, created at startup before Entities; a stored entity is
+	// kept as it is, with a warning when its relationships, place or anchor differ from the model.
+	Model []core.Entity
 	// Entities are created at startup if they do not exist yet.
 	Entities []core.EntityID
 	Mappings []Mapping
@@ -65,6 +69,14 @@ func (cfg Config) validate() error {
 	case len(cfg.Mappings) == 0:
 		return fmt.Errorf("%w: no mappings", ErrInvalidConfig)
 	}
+	for _, e := range cfg.Model {
+		if err := core.ValidateEntity(e); err != nil {
+			return fmt.Errorf("%w: model entity %s: %w", ErrInvalidConfig, e.ID, err)
+		}
+	}
+	if _, err := core.OrderByPartOf(cfg.Model); err != nil {
+		return fmt.Errorf("%w: model: %w", ErrInvalidConfig, err)
+	}
 	topics := make(map[string]bool, len(cfg.Mappings))
 	for _, m := range cfg.Mappings {
 		if err := core.ValidatePropertyName(m.Property); err != nil {
@@ -75,7 +87,7 @@ func (cfg Config) validate() error {
 			return fmt.Errorf("%w: mapping with no topic", ErrInvalidConfig)
 		case topics[m.Topic]:
 			return fmt.Errorf("%w: topic %q mapped twice", ErrInvalidConfig, m.Topic)
-		case !slices.Contains(cfg.Entities, m.EntityID):
+		case !slices.Contains(cfg.Entities, m.EntityID) && !slices.ContainsFunc(cfg.Model, func(e core.Entity) bool { return e.ID == m.EntityID }):
 			return fmt.Errorf("%w: topic %q maps to undeclared entity %s", ErrInvalidConfig, m.Topic, m.EntityID)
 		}
 		topics[m.Topic] = true
@@ -95,6 +107,9 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	entities, err := sqlite.Open(ctx, cfg.SQLitePath)
 	if err != nil {
 		return nil, fmt.Errorf("open store %s: %w", cfg.SQLitePath, err)
+	}
+	if err := createModel(ctx, entities, cfg.Model, logger); err != nil {
+		return nil, errors.Join(err, entities.Close())
 	}
 	for _, id := range cfg.Entities {
 		err := entities.Create(ctx, core.Entity{ID: id})
@@ -118,6 +133,40 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 			Logger:    logger,
 		},
 	}, nil
+}
+
+func createModel(ctx context.Context, entities store.EntityStore, model []core.Entity, logger *slog.Logger) error {
+	ordered, err := core.OrderByPartOf(model)
+	if err != nil {
+		return fmt.Errorf("%w: model: %w", ErrInvalidConfig, err)
+	}
+	for _, e := range ordered {
+		err := entities.Create(ctx, e)
+		switch {
+		case err == nil:
+		case errors.Is(err, store.ErrAlreadyExists):
+			if err := warnIfChanged(ctx, entities, e, logger); err != nil {
+				return err
+			}
+		case errors.Is(err, store.ErrNotFound):
+			return fmt.Errorf("%w: model entity %s: parent must be in the model or already stored: %w", ErrInvalidConfig, e.ID, err)
+		default:
+			return fmt.Errorf("create model entity %s: %w", e.ID, err)
+		}
+	}
+	return nil
+}
+
+// warnIfChanged reports a model edit that startup does not apply, since only Create exists for relationships and places.
+func warnIfChanged(ctx context.Context, entities store.EntityStore, model core.Entity, logger *slog.Logger) error {
+	stored, err := entities.Get(ctx, model.ID)
+	if err != nil {
+		return fmt.Errorf("read model entity %s: %w", model.ID, err)
+	}
+	if !maps.Equal(stored.Relationships, model.Relationships) || stored.Place != model.Place || stored.Anchor != model.Anchor {
+		logger.WarnContext(ctx, "stored entity differs from the model file, keeping the stored one", "id", model.ID.String())
+	}
+	return nil
 }
 
 // Serve runs the HTTP API on l and the MQTT ingest until ctx is cancelled or one of them fails.

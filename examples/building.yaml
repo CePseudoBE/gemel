@@ -1,0 +1,54 @@
+# Example building model: a site, one building, two floors and three rooms.
+# Load it with `model: examples/building.yaml` in the Gemel config.
+#
+# Places: gps (WGS84 degrees), local (meters from the nearest ancestor anchor, x east and y north
+# before the anchor's rotation, on a floor), or node (a node name in a glTF asset).
+# Properties without observedAt are stamped with the time the file is loaded.
+entities:
+  - id: urn:ngsi-ld:Site:solbosch
+    place:
+      gps: {lat: 50.8130, lon: 4.3820, alt: 80}
+    anchor: {lat: 50.8130, lon: 4.3820, alt: 80, rotation: 12, floorHeight: 3.4}
+    properties:
+      name: {value: Solbosch campus}
+
+  - id: urn:ngsi-ld:Building:k
+    relationships: {isPartOf: urn:ngsi-ld:Site:solbosch}
+    place:
+      node: {asset: building-k.glb, node: Building_K}
+    properties:
+      name: {value: Building K}
+
+  - id: urn:ngsi-ld:Floor:k1
+    relationships: {isPartOf: urn:ngsi-ld:Building:k}
+    place:
+      node: {asset: building-k.glb, node: Floor_K1}
+
+  - id: urn:ngsi-ld:Floor:k2
+    relationships: {isPartOf: urn:ngsi-ld:Building:k}
+    place:
+      node: {asset: building-k.glb, node: Floor_K2}
+
+  - id: urn:ngsi-ld:Room:k105
+    relationships: {isPartOf: urn:ngsi-ld:Floor:k1}
+    place:
+      local: {x: 8, y: 14.5, z: 0, floor: 1}
+    properties:
+      name: {value: Seminar room K1.05}
+      area: {value: 48, unit: MTK}
+
+  - id: urn:ngsi-ld:Room:k205
+    relationships: {isPartOf: urn:ngsi-ld:Floor:k2}
+    place:
+      local: {x: 12.5, y: 4, z: 0, floor: 2}
+    properties:
+      name: {value: Lab K2.05}
+      area: {value: 32.5, unit: MTK}
+      bookable: {value: true}
+
+  - id: urn:ngsi-ld:Room:k206
+    relationships: {isPartOf: urn:ngsi-ld:Floor:k2}
+    place:
+      local: {x: 18, y: 4, z: 0, floor: 2}
+    properties:
+      name: {value: Office K2.06}

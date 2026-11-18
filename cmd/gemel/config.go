@@ -18,6 +18,7 @@ type fileConfig struct {
 	SQLite   string          `yaml:"sqlite"`
 	Broker   string          `yaml:"broker"`
 	Entities []core.EntityID `yaml:"entities"`
+	Model    string          `yaml:"model"`
 	Mappings []struct {
 		Topic    string        `yaml:"topic"`
 		Entity   core.EntityID `yaml:"entity"`
@@ -27,8 +28,9 @@ type fileConfig struct {
 }
 
 type config struct {
-	Listen string
-	Gemel  gemel.Config
+	Listen    string
+	ModelPath string
+	Gemel     gemel.Config
 }
 
 // parseConfig decodes the YAML config; entity IDs are checked by core.EntityID's UnmarshalText.
@@ -53,7 +55,8 @@ func parseConfig(r io.Reader) (config, error) {
 		mappings = append(mappings, gemel.Mapping{Topic: m.Topic, EntityID: m.Entity, Property: m.Property, Unit: m.Unit})
 	}
 	return config{
-		Listen: file.Listen,
+		Listen:    file.Listen,
+		ModelPath: file.Model,
 		Gemel: gemel.Config{
 			SQLitePath: file.SQLite,
 			BrokerURL:  file.Broker,

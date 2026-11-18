@@ -13,8 +13,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/CePseudoBE/gemel"
+	"github.com/CePseudoBE/gemel/core"
+	"github.com/CePseudoBE/gemel/internal/model"
 )
 
 // Overridden at build time with -ldflags -X.
@@ -55,7 +58,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, logger *slog.Logg
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	cfg, err := loadConfig(*configPath)
+	cfg, err := loadConfig(*configPath, time.Now())
 	if err != nil {
 		return err
 	}
@@ -78,7 +81,8 @@ func run(ctx context.Context, args []string, stdout io.Writer, logger *slog.Logg
 	return nil
 }
 
-func loadConfig(path string) (config, error) {
+// loadConfig reads the config file and the model file it names; model properties without observedAt get now.
+func loadConfig(path string, now time.Time) (config, error) {
 	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return config{}, fmt.Errorf("load config: %w", err)
@@ -88,5 +92,30 @@ func loadConfig(path string) (config, error) {
 	if err != nil {
 		return config{}, fmt.Errorf("load config %s: %w", path, err)
 	}
+	if cfg.ModelPath == "" {
+		return cfg, nil
+	}
+	modelPath := cfg.ModelPath
+	// Resolving from the config file keeps the model the same whatever directory a service manager starts in.
+	if !filepath.IsAbs(modelPath) {
+		modelPath = filepath.Join(filepath.Dir(path), modelPath)
+	}
+	cfg.Gemel.Model, err = loadModel(modelPath, now)
+	if err != nil {
+		return config{}, err
+	}
 	return cfg, nil
+}
+
+func loadModel(path string, now time.Time) ([]core.Entity, error) {
+	file, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return nil, fmt.Errorf("%w: model: %w", gemel.ErrInvalidConfig, err)
+	}
+	defer file.Close()
+	entities, err := model.Parse(file, now)
+	if err != nil {
+		return nil, fmt.Errorf("%w: model %s: %w", gemel.ErrInvalidConfig, path, err)
+	}
+	return entities, nil
 }
