@@ -1,4 +1,4 @@
-// Package memory is an in-process EntityStore for tests.
+// Package memory is an in-process EntityStore and HistoryStore for tests.
 package memory
 
 import (
@@ -11,15 +11,21 @@ import (
 	"github.com/CePseudoBE/gemel/store"
 )
 
-// Store is an EntityStore that keeps entities in a map; it is safe for concurrent use.
+// Store is an EntityStore and a HistoryStore kept in maps; it is safe for concurrent use.
 type Store struct {
 	mu       sync.RWMutex
 	entities map[core.EntityID]core.Entity
+	history  map[seriesKey][]store.Point
+	hourly   map[seriesKey]map[int64]core.HourlyBucket
 }
 
 // New returns an empty Store.
 func New() *Store {
-	return &Store{entities: make(map[core.EntityID]core.Entity)}
+	return &Store{
+		entities: make(map[core.EntityID]core.Entity),
+		history:  make(map[seriesKey][]store.Point),
+		hourly:   make(map[seriesKey]map[int64]core.HourlyBucket),
+	}
 }
 
 // Get returns a copy of the entity with id.

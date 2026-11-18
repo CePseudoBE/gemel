@@ -13,3 +13,10 @@ func TestEntityStore(t *testing.T) {
 		return memory.New()
 	})
 }
+
+func TestHistoryStore(t *testing.T) {
+	storetest.RunHistoryStore(t, func(*testing.T) (store.EntityStore, store.HistoryStore) {
+		s := memory.New()
+		return s, s
+	})
+}
