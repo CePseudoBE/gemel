@@ -86,8 +86,17 @@ func (s *Store) Get(ctx context.Context, id core.EntityID) (core.Entity, error) 
 		return core.Entity{}, fmt.Errorf("begin: %w", err)
 	}
 	defer rollback(tx)
-	if err := requireEntity(ctx, tx, id); err != nil {
-		return core.Entity{}, err
+	var encodedPlace sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT place FROM entities WHERE id = ?`, id.String()).Scan(&encodedPlace)
+	if errors.Is(err, sql.ErrNoRows) {
+		return core.Entity{}, fmt.Errorf("%w: %s", store.ErrNotFound, id)
+	}
+	if err != nil {
+		return core.Entity{}, fmt.Errorf("find entity %s: %w", id, err)
+	}
+	place, anchor, err := decodePlace(encodedPlace)
+	if err != nil {
+		return core.Entity{}, fmt.Errorf("read entity %s: %w", id, err)
 	}
 	properties, err := readProperties(ctx, tx, id)
 	if err != nil {
@@ -97,13 +106,17 @@ func (s *Store) Get(ctx context.Context, id core.EntityID) (core.Entity, error) 
 	if err != nil {
 		return core.Entity{}, err
 	}
-	return core.Entity{ID: id, Properties: properties, Relationships: relationships}, nil
+	return core.Entity{ID: id, Properties: properties, Relationships: relationships, Place: place, Anchor: anchor}, nil
 }
 
-// Create stores e with its properties and relationships.
+// Create stores e with its properties, relationships, place and anchor.
 func (s *Store) Create(ctx context.Context, e core.Entity) error {
 	if err := core.ValidateEntity(e); err != nil {
 		return fmt.Errorf("create %s: %w", e.ID, err)
+	}
+	place, err := encodePlace(e)
+	if err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -111,8 +124,8 @@ func (s *Store) Create(ctx context.Context, e core.Entity) error {
 	}
 	defer rollback(tx)
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO entities (id, type) VALUES (?, ?) ON CONFLICT (id) DO NOTHING`,
-		e.ID.String(), e.ID.Type())
+		`INSERT INTO entities (id, type, place) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+		e.ID.String(), e.ID.Type(), place)
 	if err != nil {
 		return fmt.Errorf("insert entity %s: %w", e.ID, err)
 	}

@@ -38,3 +38,33 @@ func TestDecodeValue(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodePlace(t *testing.T) {
+	text := func(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
+	tests := []struct {
+		name    string
+		encoded sql.NullString
+		want    core.Place
+		wantErr bool
+	}{
+		{name: "NULL", encoded: sql.NullString{}},
+		{name: "GPS", encoded: text(`{"kind":"gps","gps":{"lat":50.8,"lon":4.4,"alt":0}}`), want: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 50.8, Lon: 4.4}}},
+		{name: "anchor only", encoded: text(`{"anchor":{"origin":{"lat":50,"lon":4,"alt":0},"rotation":0,"floorHeight":3}}`)},
+		{name: "corrupt JSON", encoded: text(`{"kind":`), wantErr: true},
+		{name: "unknown kind", encoded: text(`{"kind":"moon"}`), wantErr: true},
+		{name: "kind without fields", encoded: text(`{"kind":"gps"}`), wantErr: true},
+		{name: "out of range", encoded: text(`{"kind":"gps","gps":{"lat":95,"lon":0,"alt":0}}`), wantErr: true},
+		{name: "invalid anchor", encoded: text(`{"anchor":{"origin":{"lat":50,"lon":4,"alt":0},"rotation":0,"floorHeight":0}}`), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _, err := decodePlace(tt.encoded)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("decodePlace() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("decodePlace() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}

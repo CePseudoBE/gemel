@@ -49,6 +49,83 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("isPartOf target must exist", c.partOfTargetMissing)
 	t.Run("invalid relationship is rejected", c.invalidRelationship)
 	t.Run("property cannot take a relationship name", c.propertyNamedLikeRelationship)
+	t.Run("create then get places", c.places)
+	t.Run("apply leaves the place untouched", c.applyKeepsPlace)
+	t.Run("invalid place is rejected", c.invalidPlace)
+}
+
+func (c contract) places(t *testing.T) {
+	anchor := core.Anchor{Origin: core.GPS{Lat: 50.8130123456789, Lon: 4.3820987654321, Alt: 81.25}, Rotation: 12.5, FloorHeight: 3.4}
+	tests := []struct {
+		name   string
+		place  core.Place
+		anchor core.Anchor
+	}{
+		{name: "GPS", place: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: -33.8688, Lon: 151.2093, Alt: 0.1}}},
+		{name: "local", place: core.Place{Kind: core.PlaceLocal, Local: core.Local{X: 1.25, Y: -7.5, Z: 0.9, Floor: -1}}},
+		{name: "model node", place: core.Place{Kind: core.PlaceModelNode, Node: core.ModelNode{Asset: "building-k.glb", Node: "K2.05"}}},
+		{name: "anchor only", anchor: anchor},
+		{name: "GPS and anchor", place: core.Place{Kind: core.PlaceGPS, GPS: anchor.Origin}, anchor: anchor},
+		{name: "none"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := c.newStore(t)
+			room := roomEntity(t, "K2.05")
+			room.Place, room.Anchor = tt.place, tt.anchor
+			if err := s.Create(t.Context(), room); err != nil {
+				t.Fatalf("Create() error = %v", err)
+			}
+			assertPlace(t, mustGet(t, s, room.ID), tt.place, tt.anchor)
+		})
+	}
+}
+
+func (c contract) applyKeepsPlace(t *testing.T) {
+	s := c.newStore(t)
+	room := roomEntity(t, "K2.05")
+	room.Place = core.Place{Kind: core.PlaceLocal, Local: core.Local{X: 2, Y: 3}}
+	room.Anchor = core.Anchor{Origin: core.GPS{Lat: 50, Lon: 4}, FloorHeight: 3}
+	if err := s.Create(t.Context(), room); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	mustApply(t, s, core.Change{EntityID: room.ID, Name: "co2", Property: property(500, "ppm", t0.Add(time.Minute))})
+	assertPlace(t, mustGet(t, s, room.ID), room.Place, room.Anchor)
+}
+
+func (c contract) invalidPlace(t *testing.T) {
+	tests := []struct {
+		name   string
+		place  core.Place
+		anchor core.Anchor
+	}{
+		{name: "latitude out of range", place: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 91}}},
+		{name: "NaN local", place: core.Place{Kind: core.PlaceLocal, Local: core.Local{X: math.NaN()}}},
+		{name: "empty node", place: core.Place{Kind: core.PlaceModelNode, Node: core.ModelNode{Asset: "k.glb"}}},
+		{name: "anchor without floor height", anchor: core.Anchor{Origin: core.GPS{Lat: 50, Lon: 4}}},
+		{name: "unknown kind", place: core.Place{Kind: 9}},
+		{name: "fields of another kind", place: core.Place{Kind: core.PlaceGPS, Local: core.Local{X: 1}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := c.newStore(t)
+			room := roomEntity(t, "K2.05")
+			room.Place, room.Anchor = tt.place, tt.anchor
+			if err := s.Create(t.Context(), room); !errors.Is(err, core.ErrInvalidPlace) {
+				t.Errorf("Create() error = %v, want ErrInvalidPlace", err)
+			}
+			if _, err := s.Get(t.Context(), room.ID); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("Get() error = %v, want ErrNotFound", err)
+			}
+		})
+	}
+}
+
+func assertPlace(t *testing.T, got core.Entity, place core.Place, anchor core.Anchor) {
+	t.Helper()
+	if got.Place != place || got.Anchor != anchor {
+		t.Errorf("Place, Anchor = %+v, %+v, want %+v, %+v", got.Place, got.Anchor, place, anchor)
+	}
 }
 
 func (c contract) relationships(t *testing.T) {
