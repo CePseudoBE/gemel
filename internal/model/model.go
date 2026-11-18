@@ -128,6 +128,10 @@ func (e entity) toCore(loadedAt time.Time) (core.Entity, error) {
 		out.Place = p
 	}
 	if e.Anchor != nil {
+		// The zero Anchor means none, so an anchor written in the file must differ from it.
+		if *e.Anchor == (anchor{}) {
+			return core.Entity{}, errors.New("anchor needs an origin and a floorHeight")
+		}
 		out.Anchor = core.Anchor{Origin: core.GPS(e.Anchor.gps), Rotation: e.Anchor.Rotation, FloorHeight: e.Anchor.FloorHeight}
 	}
 	if len(e.Properties) > 0 {
@@ -142,13 +146,9 @@ func (e entity) toCore(loadedAt time.Time) (core.Entity, error) {
 		if observedAt.IsZero() {
 			observedAt = loadedAt
 		}
-		// A static value from the future would hide every real reading until then.
-		if observedAt.After(loadedAt) {
-			return core.Entity{}, fmt.Errorf("property %q: observedAt %s is in the future", name, observedAt.Format(time.RFC3339))
-		}
 		out.Properties[name] = core.Property{Value: value, Unit: p.Unit, ObservedAt: observedAt}
 	}
-	if err := core.ValidateEntity(out); err != nil {
+	if err := errors.Join(core.ValidateEntity(out), core.ValidateNotFuture(out, loadedAt)); err != nil {
 		return core.Entity{}, err
 	}
 	return out, nil
@@ -192,6 +192,8 @@ func toValue(n yaml.Node) (core.Value, error) {
 		return core.TextValue(v), nil
 	case bool:
 		return core.BoolValue(v), nil
+	case uint64:
+		return core.Value{}, fmt.Errorf("number %s is too large", n.Value)
 	}
 	return core.Value{}, fmt.Errorf("unsupported value %q", n.Value)
 }

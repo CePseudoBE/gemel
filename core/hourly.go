@@ -16,7 +16,7 @@ type HourlyBucket struct {
 	Count int
 }
 
-// Add returns a copy of b that includes v; v must be finite and observed within b.Hour, which ValidateEntity and Apply ensure.
+// Add returns a copy of b that includes v; v must be finite (ValidateEntity and Apply ensure it) and observed within b.Hour (callers use Hour).
 func (b HourlyBucket) Add(v float64) HourlyBucket {
 	if b.Count <= 0 {
 		return HourlyBucket{Hour: b.Hour, Avg: v, Min: v, Max: v, Count: 1}

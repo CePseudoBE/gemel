@@ -483,3 +483,55 @@ func TestValidateUnit(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateChangeName(t *testing.T) {
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	floor := mustParseID(t, "urn:ngsi-ld:Floor:K2")
+	e := core.Entity{
+		ID:            room,
+		Relationships: map[string]core.EntityID{core.IsPartOf: floor},
+		Place:         core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 50, Lon: 4}},
+	}
+	tests := []struct {
+		name    string
+		change  string
+		wantErr error
+	}{
+		{name: "free name", change: "co2"},
+		{name: "relationship name", change: core.IsPartOf, wantErr: core.ErrNameClash},
+		{name: "GPS location", change: core.Location, wantErr: core.ErrNameClash},
+		{name: "reserved name", change: "type", wantErr: core.ErrReservedName},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := core.ValidateChangeName(e, tt.change); !errors.Is(err, tt.wantErr) {
+				t.Errorf("ValidateChangeName(%q) error = %v, want %v", tt.change, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateNotFuture(t *testing.T) {
+	now := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	at := func(observedAt time.Time) core.Entity {
+		return core.Entity{ID: room, Properties: map[string]core.Property{"area": {Value: core.NumberValue(1), ObservedAt: observedAt}}}
+	}
+	tests := []struct {
+		name    string
+		entity  core.Entity
+		wantErr error
+	}{
+		{name: "no properties", entity: core.Entity{ID: room}},
+		{name: "past", entity: at(now.Add(-time.Hour))},
+		{name: "now", entity: at(now)},
+		{name: "one nanosecond ahead", entity: at(now.Add(time.Nanosecond)), wantErr: core.ErrFutureObservedAt},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := core.ValidateNotFuture(tt.entity, now); !errors.Is(err, tt.wantErr) {
+				t.Errorf("ValidateNotFuture() error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}

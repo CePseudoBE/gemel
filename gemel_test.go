@@ -206,6 +206,27 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 			t.Helper()
 			c.Model = []core.Entity{{ID: mustEntityID(t, "urn:ngsi-ld:Floor:k2"), Place: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 91}}}}
 		}},
+		{"model property in the future", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Now = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+			c.Model = []core.Entity{{
+				ID:         mustEntityID(t, "urn:ngsi-ld:Floor:k2"),
+				Properties: map[string]core.Property{"area": {Value: core.NumberValue(1), ObservedAt: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)}},
+			}}
+		}},
+		{"mapping on a model relationship", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			floor := mustEntityID(t, "urn:ngsi-ld:Floor:k2")
+			room := modelRoom(t, floor, 1)
+			c.Model = []core.Entity{{ID: floor}, room}
+			c.Mappings = append(c.Mappings, gemel.Mapping{Topic: "sensors/k206/x", EntityID: room.ID, Property: core.IsPartOf})
+		}},
+		{"mapping on a GPS location", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			site := core.Entity{ID: mustEntityID(t, "urn:ngsi-ld:Site:s"), Place: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 50, Lon: 4}}}
+			c.Model = []core.Entity{site}
+			c.Mappings = append(c.Mappings, gemel.Mapping{Topic: "sensors/site/x", EntityID: site.ID, Property: core.Location})
+		}},
 		{"model parent missing", func(t *testing.T, c *gemel.Config) {
 			t.Helper()
 			c.Model = []core.Entity{modelRoom(t, mustEntityID(t, "urn:ngsi-ld:Floor:missing"), 1)}
@@ -414,5 +435,49 @@ func TestNewWarnsWhenTheStoredEntityDiffersFromTheModel(t *testing.T) {
 				t.Errorf("logs = %q, want one warning naming %q (none if empty)", logs.String(), tt.want)
 			}
 		})
+	}
+}
+
+func TestNewLeavesNothingWhenAModelParentIsMissing(t *testing.T) {
+	cfg := validConfig(t, "tcp://127.0.0.1:1883")
+	floor := mustEntityID(t, "urn:ngsi-ld:Floor:k2")
+	cfg.Model = []core.Entity{{ID: floor}, modelRoom(t, mustEntityID(t, "urn:ngsi-ld:Floor:missing"), 1)}
+	if _, err := gemel.New(t.Context(), cfg); !errors.Is(err, gemel.ErrInvalidConfig) {
+		t.Fatalf("New() error = %v, want ErrInvalidConfig", err)
+	}
+
+	cfg.Model = nil
+	cfg.Entities = append(cfg.Entities, floor)
+	var logs strings.Builder
+	cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	cfg.Model = []core.Entity{{ID: floor, Place: core.Place{Kind: core.PlaceGPS, GPS: core.GPS{Lat: 50, Lon: 4}}}}
+	g, err := gemel.New(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer g.Close()
+	if strings.Contains(logs.String(), "differs") {
+		t.Errorf("the floor was stored by the failed start: %s", logs.String())
+	}
+}
+
+func TestNewRejectsAMappingOnAStoredRelationship(t *testing.T) {
+	cfg := validConfig(t, "tcp://127.0.0.1:1883")
+	floor := mustEntityID(t, "urn:ngsi-ld:Floor:k2")
+	room := modelRoom(t, floor, 1)
+	cfg.Model = []core.Entity{{ID: floor}, room}
+	g, err := gemel.New(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Model = nil
+	cfg.Entities = append(cfg.Entities, room.ID)
+	cfg.Mappings = append(cfg.Mappings, gemel.Mapping{Topic: "sensors/k206/x", EntityID: room.ID, Property: core.IsPartOf})
+	if _, err := gemel.New(t.Context(), cfg); !errors.Is(err, gemel.ErrInvalidConfig) {
+		t.Errorf("New() error = %v, want ErrInvalidConfig", err)
 	}
 }

@@ -51,6 +51,8 @@ type Config struct {
 	Mappings []Mapping
 	// Logger defaults to slog.Default() when nil.
 	Logger *slog.Logger
+	// Now is the clock that receives readings and checks the model; nil means time.Now.
+	Now func() time.Time
 }
 
 // Gemel is a configured runtime, ready to Serve.
@@ -60,7 +62,7 @@ type Gemel struct {
 	ingest ingest.Config
 }
 
-func (cfg Config) validate() error {
+func (cfg Config) validate(now time.Time) error {
 	switch {
 	case cfg.SQLitePath == "":
 		return fmt.Errorf("%w: no SQLite path", ErrInvalidConfig)
@@ -70,7 +72,7 @@ func (cfg Config) validate() error {
 		return fmt.Errorf("%w: no mappings", ErrInvalidConfig)
 	}
 	for _, e := range cfg.Model {
-		if err := core.ValidateEntity(e); err != nil {
+		if err := errors.Join(core.ValidateEntity(e), core.ValidateNotFuture(e, now)); err != nil {
 			return fmt.Errorf("%w: model entity %s: %w", ErrInvalidConfig, e.ID, err)
 		}
 	}
@@ -90,6 +92,11 @@ func (cfg Config) validate() error {
 		case !slices.Contains(cfg.Entities, m.EntityID) && !slices.ContainsFunc(cfg.Model, func(e core.Entity) bool { return e.ID == m.EntityID }):
 			return fmt.Errorf("%w: topic %q maps to undeclared entity %s", ErrInvalidConfig, m.Topic, m.EntityID)
 		}
+		if i := slices.IndexFunc(cfg.Model, func(e core.Entity) bool { return e.ID == m.EntityID }); i >= 0 {
+			if err := core.ValidateChangeName(cfg.Model[i], m.Property); err != nil {
+				return fmt.Errorf("%w: topic %q: %w", ErrInvalidConfig, m.Topic, err)
+			}
+		}
 		topics[m.Topic] = true
 	}
 	return nil
@@ -97,7 +104,11 @@ func (cfg Config) validate() error {
 
 // New opens the SQLite store and creates the declared entities; it does not connect to the broker.
 func New(ctx context.Context, cfg Config) (*Gemel, error) {
-	if err := cfg.validate(); err != nil {
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	if err := cfg.validate(now()); err != nil {
 		return nil, err
 	}
 	logger := cfg.Logger
@@ -117,6 +128,9 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 			return nil, errors.Join(fmt.Errorf("create entity %s: %w", id, err), entities.Close())
 		}
 	}
+	if err := checkMappingsAgainstStore(ctx, entities, cfg.Mappings); err != nil {
+		return nil, errors.Join(err, entities.Close())
+	}
 	mappings := make(map[string]ingest.Mapping, len(cfg.Mappings))
 	for _, m := range cfg.Mappings {
 		mappings[m.Topic] = ingest.Mapping{EntityID: m.EntityID, Property: m.Property, Unit: m.Unit}
@@ -129,16 +143,42 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 			Mappings:  mappings,
 			Store:     entities,
 			History:   entities,
-			Now:       time.Now,
+			Now:       now,
 			Logger:    logger,
 		},
 	}, nil
 }
 
+// checkMappingsAgainstStore catches mappings that clash with a stored entity kept over a changed model file.
+func checkMappingsAgainstStore(ctx context.Context, entities store.EntityStore, mappings []Mapping) error {
+	for _, m := range mappings {
+		e, err := entities.Get(ctx, m.EntityID)
+		if err != nil {
+			return fmt.Errorf("read mapped entity %s: %w", m.EntityID, err)
+		}
+		if err := core.ValidateChangeName(e, m.Property); err != nil {
+			return fmt.Errorf("%w: topic %q: %w", ErrInvalidConfig, m.Topic, err)
+		}
+	}
+	return nil
+}
+
+// createModel checks every parent outside the model before writing, so a bad model leaves nothing behind.
 func createModel(ctx context.Context, entities store.EntityStore, model []core.Entity, logger *slog.Logger) error {
 	ordered, err := core.OrderByPartOf(model)
 	if err != nil {
 		return fmt.Errorf("%w: model: %w", ErrInvalidConfig, err)
+	}
+	for _, e := range ordered {
+		parent, ok := e.Relationships[core.IsPartOf]
+		if !ok || slices.ContainsFunc(model, func(m core.Entity) bool { return m.ID == parent }) {
+			continue
+		}
+		if _, err := entities.Get(ctx, parent); errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: model entity %s: parent %s must be in the model or already stored", ErrInvalidConfig, e.ID, parent)
+		} else if err != nil {
+			return fmt.Errorf("read parent %s: %w", parent, err)
+		}
 	}
 	for _, e := range ordered {
 		err := entities.Create(ctx, e)

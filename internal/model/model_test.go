@@ -111,6 +111,8 @@ func TestParseRejects(t *testing.T) {
 		{name: "isPartOf cycle", yaml: "entities:\n  - id: urn:ngsi-ld:Room:a\n    relationships: {isPartOf: urn:ngsi-ld:Room:b}\n  - id: urn:ngsi-ld:Room:b\n    relationships: {isPartOf: urn:ngsi-ld:Room:a}\n"},
 		{name: "second document", yaml: "entities:\n  - id: urn:ngsi-ld:Room:a\n---\nentities: []\n"},
 		{name: "future observedAt", yaml: "entities:\n  - id: urn:ngsi-ld:Room:a\n    properties: {area: {value: 1, observedAt: 2027-01-01T00:00:00Z}}\n"},
+		{name: "empty anchor", yaml: "entities:\n  - id: urn:ngsi-ld:Room:a\n    anchor: {}\n"},
+		{name: "number above int64", yaml: "entities:\n  - id: urn:ngsi-ld:Room:a\n    properties: {area: {value: 18446744073709551615}}\n"},
 		{name: "too large", yaml: "entities:\n  - id: urn:ngsi-ld:Room:a\n" + "# " + strings.Repeat("x", model.MaxSize) + "\n"},
 	}
 	for _, tt := range tests {

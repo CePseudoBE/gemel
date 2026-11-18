@@ -73,13 +73,35 @@ func validate(e Entity, c Change) error {
 	if c.EntityID != e.ID {
 		return fmt.Errorf("%w: got %s, want %s", ErrIDMismatch, c.EntityID, e.ID)
 	}
-	if err := ValidatePropertyName(c.Name); err != nil {
+	if err := ValidateChangeName(e, c.Name); err != nil {
 		return err
 	}
-	if _, ok := e.Relationships[c.Name]; ok || locationTaken(e, c.Name) {
-		return fmt.Errorf("%w: %q", ErrNameClash, c.Name)
-	}
 	return validateProperty(c.Property)
+}
+
+// ValidateChangeName reports whether a change named name could ever apply to e: the name must be a valid
+// property name and not be taken by one of e's relationships or by its GPS location.
+func ValidateChangeName(e Entity, name string) error {
+	if err := ValidatePropertyName(name); err != nil {
+		return err
+	}
+	if _, ok := e.Relationships[name]; ok || locationTaken(e, name) {
+		return fmt.Errorf("%w: %q", ErrNameClash, name)
+	}
+	return nil
+}
+
+// ErrFutureObservedAt reports a property observed after the time it was received or loaded.
+var ErrFutureObservedAt = fmt.Errorf("%w: observation time in the future", ErrInvalidChange)
+
+// ValidateNotFuture rejects an entity with a property observed after now, which would hide every real reading until then.
+func ValidateNotFuture(e Entity, now time.Time) error {
+	for name, p := range e.Properties {
+		if p.ObservedAt.After(now) {
+			return fmt.Errorf("property %q: %w: %s", name, ErrFutureObservedAt, p.ObservedAt.Format(time.RFC3339))
+		}
+	}
+	return nil
 }
 
 // Location is the NGSI-LD attribute that carries a GPS place, so an entity with one cannot use it for a property or relationship.
