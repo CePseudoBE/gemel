@@ -61,13 +61,19 @@ func startGemel(t *testing.T, brokerURL string) (string, context.CancelFunc, <-c
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := gemel.New(t.Context(), gemel.Config{
+	return serve(t, gemel.Config{
 		SQLitePath: filepath.Join(t.TempDir(), "gemel.db"),
 		BrokerURL:  brokerURL,
 		Entities:   []core.EntityID{id},
 		Mappings:   []gemel.Mapping{{Topic: topic, EntityID: id, Property: "temperature", Unit: "CEL"}},
 		Logger:     slog.New(slog.DiscardHandler),
 	})
+}
+
+// serve starts Gemel on a free port and stops it during cleanup, before its store closes.
+func serve(t *testing.T, cfg gemel.Config) (string, context.CancelFunc, <-chan error) {
+	t.Helper()
+	g, err := gemel.New(t.Context(), cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

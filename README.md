@@ -4,8 +4,9 @@
 places in sync with real data (sensors, APIs, MQTT) and serves it through an NGSI-LD API,
 without the five services and gigabytes of RAM a classic stack needs.
 
-> **Status: early development.** Milestone M0 (walking skeleton) works end to end: one MQTT
-> topic feeds one entity served over HTTP. Follow the [roadmap](docs/milestones.md).
+> **Status: early development.** Milestone M1 (core model) works end to end: a building model
+> with relationships and places, MQTT readings, and hourly history over the NGSI-LD API.
+> Follow the [roadmap](docs/milestones.md).
 
 ## Why
 
@@ -47,20 +48,37 @@ In a second terminal, start Gemel:
 ./gemel -config gemel.yaml
 ```
 
+Gemel loads the building model in `examples/building.yaml`: a site, a building, two floors and
+three rooms, linked by `isPartOf`.
+
 In a third terminal, publish a temperature reading on the topic mapped in `gemel.yaml`:
 
 ```sh
 mosquitto_pub -t sensors/k205/temperature -m '{"value": 21.5}'
 ```
 
-Read it back through the NGSI-LD API:
+Read it back through the NGSI-LD API, with the floor the room is part of:
 
 ```sh
 curl http://127.0.0.1:8080/ngsi-ld/v1/entities/urn:ngsi-ld:Room:k205
 ```
 
 Or watch it live at <http://127.0.0.1:8080/?id=urn:ngsi-ld:Room:k205>, which refreshes every
-2 seconds. Press Ctrl+C in the Gemel terminal to stop it.
+2 seconds.
+
+Every reading is kept in history. Publish two readings with their own observation times, then
+ask for the hourly average, minimum and maximum:
+
+```sh
+mosquitto_pub -t sensors/k205/temperature -m '{"value": 20, "observedAt": "2026-01-01T10:10:00Z"}'
+mosquitto_pub -t sensors/k205/temperature -m '{"value": 22, "observedAt": "2026-01-01T10:40:00Z"}'
+curl "http://127.0.0.1:8080/ngsi-ld/v1/temporal/entities/urn:ngsi-ld:Room:k205?attrs=temperature&timerel=between&timeAt=2026-01-01T10:00:00Z&endTimeAt=2026-01-01T11:00:00Z&options=aggregatedValues&aggrPeriodDuration=PT1H&aggrMethods=avg,min,max"
+```
+
+The `temperature` attribute holds one bucket from 10:00 to 11:00 with `avg` 21, `min` 20 and
+`max` 22.
+
+Press Ctrl+C in the Gemel terminal to stop it.
 
 ## Roadmap
 

@@ -4,6 +4,30 @@ All notable changes to Gemel are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Milestone M1: the core model.
+
+### Added
+
+- Text and boolean property values, next to numbers.
+- Relationships between entities, with `isPartOf` building the site, building, floor and room
+  hierarchy. An `isPartOf` parent must exist, so the hierarchy has no cycles.
+- Places: GPS, local meters from an anchor, or a node in a glTF model. `core.LocalToGPS`
+  converts a local place to GPS from an anchor; only GPS places are served, as the NGSI-LD
+  `location` GeoProperty.
+- History of every reading, stored once per entity, property and `observedAt`, with hourly
+  average, minimum, maximum and count kept in SQLite.
+- `GET /ngsi-ld/v1/temporal/entities/{id}`: raw readings over up to 7 days, or hourly
+  aggregates (`aggrPeriodDuration=PT1H`) over up to 400 days.
+- Building model files in YAML (`model:` in the config, `gemel.Config.Model` in the library),
+  with an example in `examples/building.yaml`. Entities already stored are kept, with a warning
+  when the model file has changed them.
+
+### Changed
+
+- The live page shows properties only, not relationships or the location.
+
 ## [0.1.0] - 2026-11-16
 
 Milestone M0: the walking skeleton.
@@ -22,4 +46,5 @@ Milestone M0: the walking skeleton.
 - A live page at `/` that shows an entity's properties, refreshed every 2 seconds through the
   public API.
 
+[Unreleased]: https://github.com/CePseudoBE/gemel/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/CePseudoBE/gemel/releases/tag/v0.1.0

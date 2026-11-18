@@ -193,6 +193,16 @@ func TestLoadConfigResolvesTheModelFromTheConfigFolder(t *testing.T) {
 	}
 }
 
+func TestLoadConfigExampleLoadsTheExampleBuilding(t *testing.T) {
+	cfg, err := loadConfig(filepath.Join("..", "..", "gemel.example.yaml"), time.Now())
+	if err != nil {
+		t.Fatalf("loadConfig(gemel.example.yaml) error = %v", err)
+	}
+	if len(cfg.Gemel.Model) != 7 {
+		t.Errorf("Model has %d entities, want the 7 of examples/building.yaml", len(cfg.Gemel.Model))
+	}
+}
+
 func TestLoadConfigRejectsABadModelFile(t *testing.T) {
 	tests := []struct {
 		name  string
