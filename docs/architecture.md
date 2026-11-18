@@ -47,6 +47,7 @@ Rules for changes:
 | `bus` | `EventBus` port | `core` |
 | `internal/<port>/<impl>` | Adapters: `store/memory`, `store/sqlite`, `store/postgres`, `cache/memory`, `objectstore/localfs`, `objectstore/s3`, `bus/memory` | `core` + own port |
 | `internal/ingest` | Collector runtime: pull, push, MQTT, mapping files | `core`, ports |
+| `internal/model` | Building model file (YAML) to `core.Entity` | `core` |
 | `internal/process` | Harvester runtime | `core`, ports |
 | `internal/api` | NGSI-LD HTTP API, SSE stream, OpenAPI | `core`, ports |
 | `internal/auth` | OIDC, local users, API keys | `core`, ports |
@@ -65,7 +66,8 @@ type EntityStore interface {
 
 type HistoryStore interface {
     Append(ctx context.Context, changes []core.Change) error
-    Range(ctx context.Context, id core.EntityID, prop string, from, to time.Time) ([]Point, error)
+    Range(ctx context.Context, id core.EntityID, prop string, from, to time.Time, limit int) ([]Point, error)
+    Hourly(ctx context.Context, id core.EntityID, prop string, from, to time.Time) ([]core.HourlyBucket, error)
 }
 
 type EventBus interface {
@@ -103,7 +105,7 @@ erDiagram
   relationships {
     text from_id FK
     text name
-    text to_id FK
+    text to_id "not enforced: only isPartOf targets must exist"
   }
   series {
     bigint id PK
