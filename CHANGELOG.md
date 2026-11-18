@@ -4,7 +4,7 @@ All notable changes to Gemel are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-11-18
 
 Milestone M1: the core model.
 
@@ -57,5 +57,5 @@ Milestone M0: the walking skeleton.
 - A live page at `/` that shows an entity's properties, refreshed every 2 seconds through the
   public API.
 
-[Unreleased]: https://github.com/CePseudoBE/gemel/compare/v0.1.0...HEAD
+[0.2.0]: https://github.com/CePseudoBE/gemel/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/CePseudoBE/gemel/releases/tag/v0.1.0
