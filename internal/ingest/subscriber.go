@@ -139,7 +139,13 @@ func Run(ctx context.Context, cfg Config) error {
 	// Routes go in before Connect because a resumed session redelivers unacknowledged messages right away.
 	for topic, parse := range routes {
 		client.AddRoute(topic, func(_ mqtt.Client, message mqtt.Message) {
-			if handle(ctx, cfg, topic, message.Payload(), parse) {
+			logger := cfg.Logger.With("topic", topic)
+			if len(message.Payload()) > maxPayloadBytes {
+				logger.WarnContext(ctx, "payload too large, message skipped", "bytes", len(message.Payload()))
+				message.Ack()
+				return
+			}
+			if handle(ctx, cfg, logger, message.Payload(), parse) {
 				message.Ack()
 				return
 			}
@@ -217,14 +223,9 @@ func subscribe(ctx context.Context, client mqtt.Client, logger *slog.Logger, rou
 }
 
 // handle reports whether the message is done with: stored, or skipped because it can never be stored.
-func handle(ctx context.Context, cfg Config, topic string, payload []byte, parse parseFunc) bool {
+func handle(ctx context.Context, cfg Config, logger *slog.Logger, payload []byte, parse parseFunc) bool {
 	if ctx.Err() != nil {
 		return false
-	}
-	logger := cfg.Logger.With("topic", topic)
-	if len(payload) > maxPayloadBytes {
-		logger.WarnContext(ctx, "payload too large, message skipped", "bytes", len(payload))
-		return true
 	}
 	changes, errs := parse(payload, cfg.Now())
 	if len(changes) == 0 {

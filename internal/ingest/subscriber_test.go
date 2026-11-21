@@ -252,6 +252,27 @@ func (r *recorder) WithAttrs(as []slog.Attr) slog.Handler {
 
 func (r *recorder) WithGroup(string) slog.Handler { return r }
 
+func (r *recorder) hasLevel(level slog.Level) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, rec := range *r.records {
+		if rec.level == level {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *recorder) all() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var b strings.Builder
+	for _, rec := range *r.records {
+		fmt.Fprintf(&b, "%s %v\n", rec.msg, rec.attrs)
+	}
+	return b.String()
+}
+
 func (r *recorder) hasMessage(level slog.Level, msg string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
