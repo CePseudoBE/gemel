@@ -27,6 +27,7 @@ func RunHistoryStore(t *testing.T, newStores func(t *testing.T) (store.EntitySto
 	t.Run("range bounds", c.rangeBounds)
 	t.Run("range limit", c.rangeLimit)
 	t.Run("same reading stored once", c.sameReadingOnce)
+	t.Run("replayed batch stores each reading once", c.replayedBatch)
 	t.Run("late data is stored", c.lateData)
 	t.Run("hourly buckets", c.hourlyBuckets)
 	t.Run("hourly bounds", c.hourlyBounds)
@@ -94,6 +95,16 @@ func (c historyContract) sameReadingOnce(t *testing.T) {
 	assertPoints(t, mustRange(t, h, room, "co2", t0, t0.Add(time.Hour)), []store.Point{point(400, t0)})
 	assertBuckets(t, mustHourly(t, h, room, "co2", t0, t0.Add(time.Hour)),
 		[]core.HourlyBucket{{Hour: t0, Avg: 400, Min: 400, Max: 400, Count: 1}})
+}
+
+func (c historyContract) replayedBatch(t *testing.T) {
+	h, room := c.newRoom(t)
+	mustAppend(t, h, reading(room, "co2", 400, t0), reading(room, "co2", 500, t0.Add(time.Minute)))
+	mustAppend(t, h, reading(room, "co2", 400, t0), reading(room, "co2", 500, t0.Add(time.Minute)), reading(room, "co2", 600, t0.Add(2*time.Minute)))
+	assertPoints(t, mustRange(t, h, room, "co2", t0, t0.Add(time.Hour)),
+		[]store.Point{point(400, t0), point(500, t0.Add(time.Minute)), point(600, t0.Add(2*time.Minute))})
+	assertBuckets(t, mustHourly(t, h, room, "co2", t0, t0.Add(time.Hour)),
+		[]core.HourlyBucket{{Hour: t0, Avg: 500, Min: 400, Max: 600, Count: 3}})
 }
 
 func (c historyContract) lateData(t *testing.T) {

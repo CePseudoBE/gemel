@@ -33,6 +33,7 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("apply one change", c.applyOne)
 	t.Run("apply adds new property", c.applyNewProperty)
 	t.Run("apply batch in order", c.applyBatch)
+	t.Run("same change applied twice", c.applyTwice)
 	t.Run("entities are kept apart", c.entitiesKeptApart)
 	t.Run("apply on missing entity", c.applyMissing)
 	t.Run("invalid change rejects the whole batch", c.invalidBatch)
@@ -455,6 +456,16 @@ func (c contract) applyMissing(t *testing.T) {
 	if !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Apply() error = %v, want ErrNotFound", err)
 	}
+}
+
+func (c contract) applyTwice(t *testing.T) {
+	s, room := c.newRoom(t)
+	change := core.Change{EntityID: room.ID, Name: "co2", Property: property(500, "ppm", t0.Add(time.Minute))}
+	mustApply(t, s, change)
+	mustApply(t, s, change, change)
+	want := maps.Clone(room.Properties)
+	want["co2"] = change.Property
+	assertProperties(t, mustGet(t, s, room.ID), want)
 }
 
 func (c contract) invalidBatch(t *testing.T) {
