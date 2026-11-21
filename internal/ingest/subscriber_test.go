@@ -541,6 +541,9 @@ func TestRunRejectsIncompleteConfig(t *testing.T) {
 		modify func(*ingest.Config)
 	}{
 		{name: "no mappings", modify: func(c *ingest.Config) { c.Mappings = nil }},
+		{name: "wildcard mapping topic", modify: func(c *ingest.Config) {
+			c.Mappings = map[string]ingest.Mapping{"sensors/#": c.Mappings[testTopic]}
+		}},
 		{name: "no store", modify: func(c *ingest.Config) { c.Store = nil }},
 		{name: "no history", modify: func(c *ingest.Config) { c.History = nil }},
 		{name: "no clock", modify: func(c *ingest.Config) { c.Now = nil }},
@@ -709,6 +712,7 @@ func TestRunRejectsInvalidSources(t *testing.T) {
 		{name: "reserved property", modify: func(r *ingest.Reading) { r.Property = "type" }},
 		{name: "unit with a control character", modify: func(r *ingest.Reading) { r.Unit = "c\n" }},
 		{name: "same property twice", modify: func(*ingest.Reading) {}, twice: true},
+		{name: "bool with a unit", modify: func(r *ingest.Reading) { r.Kind = ingest.KindBool }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

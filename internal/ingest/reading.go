@@ -199,7 +199,8 @@ func notInFuture(observedAt, receivedAt time.Time) (time.Time, error) {
 	return observedAt, nil
 }
 
-// Source turns each payload of one topic or endpoint into changes of several properties.
+// Source turns each payload of one topic or endpoint into changes of several properties;
+// the changes of one payload are stored together, so a change the store rejects drops the whole payload.
 type Source struct {
 	Readings []Reading
 }
@@ -222,6 +223,8 @@ func (s Source) Validate() error {
 			return fmt.Errorf("%w: reading %s has no value path", ErrInvalidConfig, key)
 		case !slices.Contains([]Kind{"", KindNumber, KindText, KindBool}, r.Kind):
 			return fmt.Errorf("%w: reading %s has unknown type %q", ErrInvalidConfig, key, r.Kind)
+		case r.kind() != KindNumber && r.Unit != "":
+			return fmt.Errorf("%w: reading %s has a unit but holds a %s", ErrInvalidConfig, key, r.kind())
 		case seen[key]:
 			return fmt.Errorf("%w: reading %s appears twice", ErrInvalidConfig, key)
 		}

@@ -227,6 +227,114 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 			c.Model = []core.Entity{site}
 			c.Mappings = append(c.Mappings, gemel.Mapping{Topic: "sensors/site/x", EntityID: site.ID, Property: core.Location})
 		}},
+		{"no mappings or sources", func(_ *testing.T, c *gemel.Config) { c.Mappings, c.Sources = nil, nil }},
+		{"source with no name", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Name = ""
+		}},
+		{"source name with a slash", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Name = "a/b"
+		}},
+		{"source name too long", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Name = strings.Repeat("a", 65)
+		}},
+		{"duplicate source name", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			second := testSource(t, c)
+			second.MQTT.Topic = "sensors/other"
+			c.Sources = []gemel.Source{testSource(t, c), second}
+		}},
+		{"source with no input", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].MQTT = nil
+		}},
+		{"source with an empty topic", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].MQTT.Topic = ""
+		}},
+		{"source topic already mapped", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].MQTT.Topic = testTopic
+		}},
+		{"two sources on one topic", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			second := testSource(t, c)
+			second.Name = "other"
+			c.Sources = []gemel.Source{testSource(t, c), second}
+		}},
+		{"source with a wildcard topic", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].MQTT.Topic = "sensors/#"
+		}},
+		{"mapping with a wildcard topic", func(_ *testing.T, c *gemel.Config) { c.Mappings[0].Topic = "sensors/+/t" }},
+		{"same reading twice in one source", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings[1] = c.Sources[0].Readings[0]
+		}},
+		{"source reading with no value path", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings[0].Value = ""
+		}},
+		{"source reading with a bad unit", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings[0].Unit = "C\nEL"
+		}},
+		{"text reading with a unit", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings[1].Unit = "CEL"
+		}},
+		{"source with no readings", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings = nil
+		}},
+		{"source reading on an undeclared entity", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings[0].EntityID = mustEntityID(t, "urn:ngsi-ld:Room:unknown")
+		}},
+		{"source reading with a bad path", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings[0].Value = "a..b"
+		}},
+		{"source reading with a bad observedAt path", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings[0].ObservedAt = "."
+		}},
+		{"source reading with an unknown type", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings[0].Type = "float"
+		}},
+		{"source reading with a reserved property", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings[0].Property = "type"
+		}},
+		{"source reading on a model relationship", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			floor := mustEntityID(t, "urn:ngsi-ld:Floor:k2")
+			room := modelRoom(t, floor, 1)
+			c.Model = []core.Entity{{ID: floor}, room}
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings[0].EntityID = room.ID
+			c.Sources[0].Readings[0].Property = core.IsPartOf
+		}},
 		{"model parent missing", func(t *testing.T, c *gemel.Config) {
 			t.Helper()
 			c.Model = []core.Entity{modelRoom(t, mustEntityID(t, "urn:ngsi-ld:Floor:missing"), 1)}
@@ -245,6 +353,44 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testSource(t *testing.T, c *gemel.Config) gemel.Source {
+	t.Helper()
+	return gemel.Source{
+		Name: "weather",
+		MQTT: &gemel.MQTTSource{Topic: "sensors/weather"},
+		Readings: []gemel.Reading{
+			{EntityID: c.Entities[0], Property: "outside", Unit: "CEL", Value: "current.t", ObservedAt: "current.at"},
+			{EntityID: c.Entities[0], Property: "sky", Type: "text", Value: "current.sky"},
+		},
+	}
+}
+
+func TestServeAppliesSourceReadings(t *testing.T) {
+	srv, brokerURL := startBroker(t)
+	cfg := validConfig(t, brokerURL)
+	cfg.Mappings = nil
+	cfg.Sources = []gemel.Source{testSource(t, &cfg)}
+	g := newGemel(t, cfg)
+	addr, cancel, done := serveInBackground(t, g)
+
+	poll(t, "a subscriber on sensors/weather", func() bool {
+		return len(srv.Topics.Subscribers("sensors/weather").Subscriptions) > 0
+	})
+	payload := `{"current": {"t": 4.5, "at": 1767258000, "sky": "clear"}}`
+	if err := srv.Publish("sensors/weather", []byte(payload), false, 1); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	url := "http://" + addr + "/ngsi-ld/v1/entities/" + testEntityURN
+	poll(t, "outside 4.5 and sky clear through the API", func() bool {
+		body := getBody(t, url)
+		return strings.Contains(body, `"outside"`) && strings.Contains(body, `"value":4.5`) && strings.Contains(body, `"clear"`)
+	})
+
+	cancel()
+	requireServeReturnsNil(t, done)
 }
 
 func TestNewTwiceOnSameDatabase(t *testing.T) {
@@ -480,4 +626,22 @@ func TestNewRejectsAMappingOnAStoredRelationship(t *testing.T) {
 	if _, err := gemel.New(t.Context(), cfg); !errors.Is(err, gemel.ErrInvalidConfig) {
 		t.Errorf("New() error = %v, want ErrInvalidConfig", err)
 	}
+}
+
+func getBody(t *testing.T, url string) string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Timeout: time.Second}).Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return ""
+	}
+	return string(body)
 }

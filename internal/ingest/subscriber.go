@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 
@@ -56,13 +58,36 @@ func (cfg Config) validate() error {
 	case cfg.ApplyTimeout < 0:
 		return fmt.Errorf("%w: negative apply timeout", ErrInvalidConfig)
 	}
+	for topic := range cfg.Mappings {
+		if err := ValidateTopic(topic); err != nil {
+			return err
+		}
+	}
 	for topic, source := range cfg.Sources {
+		if err := ValidateTopic(topic); err != nil {
+			return err
+		}
 		if _, ok := cfg.Mappings[topic]; ok {
 			return fmt.Errorf("%w: topic %q is in both mappings and sources", ErrInvalidConfig, topic)
 		}
 		if err := source.Validate(); err != nil {
 			return fmt.Errorf("topic %q: %w", topic, err)
 		}
+	}
+	return nil
+}
+
+const maxTopicBytes = 65535
+
+// ValidateTopic reports a topic that is not one exact MQTT topic, wrapping ErrInvalidConfig.
+func ValidateTopic(topic string) error {
+	switch {
+	case topic == "" || len(topic) > maxTopicBytes:
+		return fmt.Errorf("%w: topic must be 1 to %d bytes", ErrInvalidConfig, maxTopicBytes)
+	case !utf8.ValidString(topic) || strings.ContainsRune(topic, 0):
+		return fmt.Errorf("%w: topic %q is not valid UTF-8 without NUL", ErrInvalidConfig, topic)
+	case strings.ContainsAny(topic, "+#"):
+		return fmt.Errorf("%w: topic %q has a wildcard; each topic must be exact", ErrInvalidConfig, topic)
 	}
 	return nil
 }

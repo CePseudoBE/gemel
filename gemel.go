@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/CePseudoBE/gemel/core"
@@ -39,6 +40,84 @@ type Mapping struct {
 	Unit     string
 }
 
+// Source feeds the JSON payloads of one input into several entity properties; exactly one input is set.
+type Source struct {
+	// Name identifies the source in logs and status: 1 to 64 letters, digits, '.', '_' or '-'.
+	Name     string
+	MQTT     *MQTTSource
+	Readings []Reading
+}
+
+// MQTTSource receives the payloads published on one exact topic.
+type MQTTSource struct {
+	Topic string
+}
+
+// Reading maps one value of a source payload to one entity property.
+type Reading struct {
+	EntityID core.EntityID
+	Property string
+	Unit     string
+	// Type is "number" (the default when empty), "text" or "bool".
+	Type string
+	// Value is a dotted path to the value, such as "current.temperature_2m" or "items.0.value".
+	Value string
+	// ObservedAt is a dotted path to an RFC 3339 string or Unix seconds; empty means the receive time.
+	ObservedAt string
+}
+
+const (
+	maxSourceNameLen = 64
+	sourceNameChars  = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+)
+
+func validSourceName(name string) bool {
+	return len(name) > 0 && len(name) <= maxSourceNameLen &&
+		!strings.ContainsFunc(name, func(r rune) bool { return !strings.ContainsRune(sourceNameChars, r) })
+}
+
+func (s Source) toIngest() (ingest.Source, error) {
+	readings := make([]ingest.Reading, 0, len(s.Readings))
+	for _, r := range s.Readings {
+		value, err := ingest.ParsePath(r.Value)
+		if err != nil {
+			return ingest.Source{}, fmt.Errorf("reading %s.%s value: %w", r.EntityID, r.Property, err)
+		}
+		var observedAt ingest.Path
+		if r.ObservedAt != "" {
+			if observedAt, err = ingest.ParsePath(r.ObservedAt); err != nil {
+				return ingest.Source{}, fmt.Errorf("reading %s.%s observedAt: %w", r.EntityID, r.Property, err)
+			}
+		}
+		readings = append(readings, ingest.Reading{
+			EntityID: r.EntityID, Property: r.Property, Unit: r.Unit, Kind: ingest.Kind(r.Type), Value: value, ObservedAt: observedAt,
+		})
+	}
+	source := ingest.Source{Readings: readings}
+	return source, source.Validate()
+}
+
+// target is one entity property that a mapping or a source reading writes.
+type target struct {
+	origin   string
+	entityID core.EntityID
+	property string
+	unit     string
+}
+
+func (cfg Config) targets() []target {
+	var targets []target
+	for _, m := range cfg.Mappings {
+		targets = append(targets, target{origin: fmt.Sprintf("topic %q", m.Topic), entityID: m.EntityID, property: m.Property, unit: m.Unit})
+	}
+	for _, s := range cfg.Sources {
+		for _, r := range s.Readings {
+			targets = append(targets, target{origin: fmt.Sprintf("source %q", s.Name), entityID: r.EntityID, property: r.Property, unit: r.Unit})
+		}
+	}
+	return targets
+}
+
 // Config describes the store, the MQTT source and the entities Gemel serves.
 type Config struct {
 	SQLitePath string
@@ -49,6 +128,8 @@ type Config struct {
 	// Entities are created at startup if they do not exist yet.
 	Entities []core.EntityID
 	Mappings []Mapping
+	// Sources feed several properties from each payload; a topic belongs to one mapping or one source.
+	Sources []Source
 	// Logger defaults to slog.Default() when nil.
 	Logger *slog.Logger
 	// Now is the clock that receives readings and checks the model; nil means time.Now.
@@ -68,8 +149,8 @@ func (cfg Config) validate(now time.Time) error {
 		return fmt.Errorf("%w: no SQLite path", ErrInvalidConfig)
 	case cfg.BrokerURL == "":
 		return fmt.Errorf("%w: no broker URL", ErrInvalidConfig)
-	case len(cfg.Mappings) == 0:
-		return fmt.Errorf("%w: no mappings", ErrInvalidConfig)
+	case len(cfg.Mappings) == 0 && len(cfg.Sources) == 0:
+		return fmt.Errorf("%w: no mappings or sources", ErrInvalidConfig)
 	}
 	for _, e := range cfg.Model {
 		if err := errors.Join(core.ValidateEntity(e), core.ValidateNotFuture(e, now)); err != nil {
@@ -79,25 +160,61 @@ func (cfg Config) validate(now time.Time) error {
 	if _, err := core.OrderByPartOf(cfg.Model); err != nil {
 		return fmt.Errorf("%w: model: %w", ErrInvalidConfig, err)
 	}
-	topics := make(map[string]bool, len(cfg.Mappings))
+	if err := cfg.validateInputs(); err != nil {
+		return err
+	}
+	return cfg.validateTargets()
+}
+
+// validateInputs checks that every topic and source name is valid and used once.
+func (cfg Config) validateInputs() error {
+	topics := make(map[string]bool, len(cfg.Mappings)+len(cfg.Sources))
 	for _, m := range cfg.Mappings {
-		if err := errors.Join(core.ValidatePropertyName(m.Property), core.ValidateUnit(m.Unit)); err != nil {
-			return fmt.Errorf("%w: topic %q: %w", ErrInvalidConfig, m.Topic, err)
+		if err := ingest.ValidateTopic(m.Topic); err != nil {
+			return fmt.Errorf("%w: mapping: %w", ErrInvalidConfig, err)
 		}
-		switch {
-		case m.Topic == "":
-			return fmt.Errorf("%w: mapping with no topic", ErrInvalidConfig)
-		case topics[m.Topic]:
+		if topics[m.Topic] {
 			return fmt.Errorf("%w: topic %q mapped twice", ErrInvalidConfig, m.Topic)
-		case !slices.Contains(cfg.Entities, m.EntityID) && !slices.ContainsFunc(cfg.Model, func(e core.Entity) bool { return e.ID == m.EntityID }):
-			return fmt.Errorf("%w: topic %q maps to undeclared entity %s", ErrInvalidConfig, m.Topic, m.EntityID)
-		}
-		if i := slices.IndexFunc(cfg.Model, func(e core.Entity) bool { return e.ID == m.EntityID }); i >= 0 {
-			if err := core.ValidateChangeName(cfg.Model[i], m.Property); err != nil {
-				return fmt.Errorf("%w: topic %q: %w", ErrInvalidConfig, m.Topic, err)
-			}
 		}
 		topics[m.Topic] = true
+	}
+	names := make(map[string]bool, len(cfg.Sources))
+	for _, s := range cfg.Sources {
+		switch {
+		case !validSourceName(s.Name):
+			return fmt.Errorf("%w: source name %q must be 1 to %d letters, digits, '.', '_' or '-'", ErrInvalidConfig, s.Name, maxSourceNameLen)
+		case names[s.Name]:
+			return fmt.Errorf("%w: source %q declared twice", ErrInvalidConfig, s.Name)
+		case s.MQTT == nil:
+			return fmt.Errorf("%w: source %q has no input", ErrInvalidConfig, s.Name)
+		case ingest.ValidateTopic(s.MQTT.Topic) != nil:
+			return fmt.Errorf("%w: source %q: %w", ErrInvalidConfig, s.Name, ingest.ValidateTopic(s.MQTT.Topic))
+		case topics[s.MQTT.Topic]:
+			return fmt.Errorf("%w: topic %q mapped twice", ErrInvalidConfig, s.MQTT.Topic)
+		}
+		if _, err := s.toIngest(); err != nil {
+			return fmt.Errorf("%w: source %q: %w", ErrInvalidConfig, s.Name, err)
+		}
+		names[s.Name] = true
+		topics[s.MQTT.Topic] = true
+	}
+	return nil
+}
+
+// validateTargets checks that every mapped property can be written on a declared entity.
+func (cfg Config) validateTargets() error {
+	for _, t := range cfg.targets() {
+		if err := errors.Join(core.ValidatePropertyName(t.property), core.ValidateUnit(t.unit)); err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrInvalidConfig, t.origin, err)
+		}
+		if !slices.Contains(cfg.Entities, t.entityID) && !slices.ContainsFunc(cfg.Model, func(e core.Entity) bool { return e.ID == t.entityID }) {
+			return fmt.Errorf("%w: %s maps to undeclared entity %s", ErrInvalidConfig, t.origin, t.entityID)
+		}
+		if i := slices.IndexFunc(cfg.Model, func(e core.Entity) bool { return e.ID == t.entityID }); i >= 0 {
+			if err := core.ValidateChangeName(cfg.Model[i], t.property); err != nil {
+				return fmt.Errorf("%w: %s: %w", ErrInvalidConfig, t.origin, err)
+			}
+		}
 	}
 	return nil
 }
@@ -128,12 +245,20 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 			return nil, errors.Join(fmt.Errorf("create entity %s: %w", id, err), entities.Close())
 		}
 	}
-	if err := checkMappingsAgainstStore(ctx, entities, cfg.Mappings); err != nil {
+	if err := checkTargetsAgainstStore(ctx, entities, cfg.targets()); err != nil {
 		return nil, errors.Join(err, entities.Close())
 	}
 	mappings := make(map[string]ingest.Mapping, len(cfg.Mappings))
 	for _, m := range cfg.Mappings {
 		mappings[m.Topic] = ingest.Mapping{EntityID: m.EntityID, Property: m.Property, Unit: m.Unit}
+	}
+	sources := make(map[string]ingest.Source, len(cfg.Sources))
+	for _, s := range cfg.Sources {
+		source, err := s.toIngest()
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("%w: source %q: %w", ErrInvalidConfig, s.Name, err), entities.Close())
+		}
+		sources[s.MQTT.Topic] = source
 	}
 	return &Gemel{
 		store:  entities,
@@ -141,6 +266,7 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 		ingest: ingest.Config{
 			BrokerURL: cfg.BrokerURL,
 			Mappings:  mappings,
+			Sources:   sources,
 			Store:     entities,
 			History:   entities,
 			Now:       now,
@@ -149,15 +275,15 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	}, nil
 }
 
-// checkMappingsAgainstStore catches mappings that clash with a stored entity kept over a changed model file.
-func checkMappingsAgainstStore(ctx context.Context, entities store.EntityStore, mappings []Mapping) error {
-	for _, m := range mappings {
-		e, err := entities.Get(ctx, m.EntityID)
+// checkTargetsAgainstStore catches targets that clash with a stored entity kept over a changed model file.
+func checkTargetsAgainstStore(ctx context.Context, entities store.EntityStore, targets []target) error {
+	for _, t := range targets {
+		e, err := entities.Get(ctx, t.entityID)
 		if err != nil {
-			return fmt.Errorf("read mapped entity %s: %w", m.EntityID, err)
+			return fmt.Errorf("read mapped entity %s: %w", t.entityID, err)
 		}
-		if err := core.ValidateChangeName(e, m.Property); err != nil {
-			return fmt.Errorf("%w: topic %q: %w", ErrInvalidConfig, m.Topic, err)
+		if err := core.ValidateChangeName(e, t.property); err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrInvalidConfig, t.origin, err)
 		}
 	}
 	return nil

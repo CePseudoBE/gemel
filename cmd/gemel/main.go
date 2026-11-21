@@ -92,19 +92,29 @@ func loadConfig(path string, now time.Time) (config, error) {
 	if err != nil {
 		return config{}, fmt.Errorf("load config %s: %w", path, err)
 	}
+	for _, sourcePath := range cfg.SourcePaths {
+		source, err := loadSource(besideConfig(path, sourcePath))
+		if err != nil {
+			return config{}, err
+		}
+		cfg.Gemel.Sources = append(cfg.Gemel.Sources, source)
+	}
 	if cfg.ModelPath == "" {
 		return cfg, nil
 	}
-	modelPath := cfg.ModelPath
-	// Resolving from the config file keeps the model the same whatever directory a service manager starts in.
-	if !filepath.IsAbs(modelPath) {
-		modelPath = filepath.Join(filepath.Dir(path), modelPath)
-	}
-	cfg.Gemel.Model, err = loadModel(modelPath, now)
+	cfg.Gemel.Model, err = loadModel(besideConfig(path, cfg.ModelPath), now)
 	if err != nil {
 		return config{}, err
 	}
 	return cfg, nil
+}
+
+// besideConfig resolves path from the config file, so files stay the same whatever directory a service manager starts in.
+func besideConfig(configPath, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(filepath.Dir(configPath), path)
 }
 
 func loadModel(path string, now time.Time) ([]core.Entity, error) {

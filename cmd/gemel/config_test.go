@@ -57,6 +57,7 @@ func TestParseConfigRejects(t *testing.T) {
 	}{
 		{name: "empty file", yaml: "", wantErr: errInvalidConfigFile},
 		{name: "no listen address", yaml: strings.Replace(validYAML, "listen: 127.0.0.1:8080", "", 1), wantErr: errInvalidConfigFile},
+		{name: "empty source path", yaml: validYAML + "sources:\n  - \"\"\n", wantErr: errInvalidConfigFile},
 		{name: "second document", yaml: validYAML + "---\nlisten: x\n", wantErr: errInvalidConfigFile},
 		{name: "unknown field", yaml: validYAML + "brokr: tcp://x\n", wantErr: errInvalidConfigFile},
 		{name: "invalid entity ID", yaml: strings.Replace(validYAML, "  - urn:ngsi-ld:Room:k205", "  - room k205", 1), wantErr: core.ErrInvalidEntityID},

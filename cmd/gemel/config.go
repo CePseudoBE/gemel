@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"go.yaml.in/yaml/v3"
 
@@ -19,6 +20,7 @@ type fileConfig struct {
 	Broker   string          `yaml:"broker"`
 	Entities []core.EntityID `yaml:"entities"`
 	Model    string          `yaml:"model"`
+	Sources  []string        `yaml:"sources"`
 	Mappings []struct {
 		Topic    string        `yaml:"topic"`
 		Entity   core.EntityID `yaml:"entity"`
@@ -28,9 +30,10 @@ type fileConfig struct {
 }
 
 type config struct {
-	Listen    string
-	ModelPath string
-	Gemel     gemel.Config
+	Listen      string
+	ModelPath   string
+	SourcePaths []string
+	Gemel       gemel.Config
 }
 
 // parseConfig decodes the YAML config; entity IDs are checked by core.EntityID's UnmarshalText.
@@ -50,13 +53,17 @@ func parseConfig(r io.Reader) (config, error) {
 	if file.Listen == "" {
 		return config{}, fmt.Errorf("%w: no listen address", errInvalidConfigFile)
 	}
+	if slices.Contains(file.Sources, "") {
+		return config{}, fmt.Errorf("%w: empty source path", errInvalidConfigFile)
+	}
 	mappings := make([]gemel.Mapping, 0, len(file.Mappings))
 	for _, m := range file.Mappings {
 		mappings = append(mappings, gemel.Mapping{Topic: m.Topic, EntityID: m.Entity, Property: m.Property, Unit: m.Unit})
 	}
 	return config{
-		Listen:    file.Listen,
-		ModelPath: file.Model,
+		Listen:      file.Listen,
+		ModelPath:   file.Model,
+		SourcePaths: file.Sources,
 		Gemel: gemel.Config{
 			SQLitePath: file.SQLite,
 			BrokerURL:  file.Broker,
