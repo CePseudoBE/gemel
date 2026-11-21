@@ -28,7 +28,7 @@ readings:
 `
 
 func TestParseSource(t *testing.T) {
-	source, err := parseSource(strings.NewReader(validSourceYAML))
+	source, err := parseSource(strings.NewReader(validSourceYAML), noEnv)
 	if err != nil {
 		t.Fatalf("parseSource() error = %v", err)
 	}
@@ -57,7 +57,7 @@ func TestParseSourceRejects(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := parseSource(strings.NewReader(tt.yaml)); !errors.Is(err, gemel.ErrInvalidConfig) {
+			if _, err := parseSource(strings.NewReader(tt.yaml), noEnv); !errors.Is(err, gemel.ErrInvalidConfig) {
 				t.Errorf("parseSource() error = %v, want ErrInvalidConfig", err)
 			}
 		})
@@ -73,7 +73,7 @@ func TestLoadConfigReadsSourceFilesFromTheConfigFolder(t *testing.T) {
 	if err := os.WriteFile(path, []byte(validYAML+"sources:\n  - weather.yaml\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadConfig(path, time.Now())
+	cfg, err := loadConfig(path, time.Now(), noEnv)
 	if err != nil {
 		t.Fatalf("loadConfig() error = %v", err)
 	}
@@ -88,7 +88,79 @@ func TestLoadConfigRejectsAMissingSourceFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(validYAML+"sources:\n  - missing.yaml\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadConfig(path, time.Now()); !errors.Is(err, gemel.ErrInvalidConfig) {
+	if _, err := loadConfig(path, time.Now(), noEnv); !errors.Is(err, gemel.ErrInvalidConfig) {
 		t.Errorf("loadConfig() error = %v, want ErrInvalidConfig", err)
+	}
+}
+
+func noEnv(string) (string, bool) { return "", false }
+
+const pullSourceYAML = `
+name: weather
+pull:
+  url: https://api.example.test/v1?key=${WEATHER_KEY}
+  interval: 5m
+  timeout: 20s
+  headers:
+    Authorization: Bearer ${WEATHER_TOKEN}
+readings:
+  - entity: urn:ngsi-ld:Room:k205
+    property: outside
+    value: current.t
+`
+
+func TestParseSourceReadsAPullBlockWithSecretsFromTheEnvironment(t *testing.T) {
+	env := map[string]string{"WEATHER_KEY": "k3y", "WEATHER_TOKEN": "t0ken"}
+	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+	source, err := parseSource(strings.NewReader(pullSourceYAML), lookup)
+	if err != nil {
+		t.Fatalf("parseSource() error = %v", err)
+	}
+	pull := source.Pull
+	switch {
+	case pull == nil:
+		t.Fatal("Pull = nil")
+	case pull.URL != "https://api.example.test/v1?key=k3y":
+		t.Errorf("URL = %q", pull.URL)
+	case pull.Interval != 5*time.Minute || pull.Timeout != 20*time.Second:
+		t.Errorf("Interval, Timeout = %s, %s", pull.Interval, pull.Timeout)
+	case pull.Headers["Authorization"] != "Bearer t0ken":
+		t.Errorf("Authorization = %q", pull.Headers["Authorization"])
+	}
+}
+
+func TestParseSourceRejectsAMissingEnvironmentVariable(t *testing.T) {
+	lookup := func(name string) (string, bool) {
+		if name == "WEATHER_KEY" {
+			return "k3y", true
+		}
+		return "", false
+	}
+	_, err := parseSource(strings.NewReader(pullSourceYAML), lookup)
+	if !errors.Is(err, gemel.ErrInvalidConfig) {
+		t.Fatalf("parseSource() error = %v, want ErrInvalidConfig", err)
+	}
+	if !strings.Contains(err.Error(), "WEATHER_TOKEN") {
+		t.Errorf("error = %q, want it to name WEATHER_TOKEN", err)
+	}
+}
+
+func TestParseSourceRejectsAMissingVariableInTheURL(t *testing.T) {
+	lookup := func(name string) (string, bool) { return "t0ken", name == "WEATHER_TOKEN" }
+	_, err := parseSource(strings.NewReader(pullSourceYAML), lookup)
+	if !errors.Is(err, gemel.ErrInvalidConfig) || !strings.Contains(err.Error(), "WEATHER_KEY") {
+		t.Fatalf("parseSource() error = %v, want ErrInvalidConfig naming WEATHER_KEY", err)
+	}
+}
+
+func TestParseSourceKeepsADollarWithoutBraces(t *testing.T) {
+	yaml := strings.Replace(pullSourceYAML, "Bearer ${WEATHER_TOKEN}", "pa$$word", 1)
+	lookup := func(string) (string, bool) { return "k3y", true }
+	source, err := parseSource(strings.NewReader(yaml), lookup)
+	if err != nil {
+		t.Fatalf("parseSource() error = %v", err)
+	}
+	if got := source.Pull.Headers["Authorization"]; got != "pa$$word" {
+		t.Errorf("Authorization = %q, want it unchanged", got)
 	}
 }

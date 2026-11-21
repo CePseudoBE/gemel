@@ -46,7 +46,27 @@ type Source struct {
 	// Name identifies the source in logs and status: 1 to 64 letters, digits, '.', '_' or '-'.
 	Name     string
 	MQTT     *MQTTSource
+	Pull     *PullSource
 	Readings []Reading
+}
+
+// PullSource fetches one HTTP JSON API at startup and then after every Interval.
+type PullSource struct {
+	URL string
+	// Interval is the pause between polls, from 10 seconds to 24 hours.
+	Interval time.Duration
+	// Timeout bounds each request; zero means 10 seconds.
+	Timeout time.Duration
+	// Headers are sent with every request and never logged, so they may carry API keys.
+	Headers map[string]string
+}
+
+func (p PullSource) headers() http.Header {
+	headers := make(http.Header, len(p.Headers))
+	for name, value := range p.Headers {
+		headers[http.CanonicalHeaderKey(name)] = []string{value}
+	}
+	return headers
 }
 
 // MQTTSource receives the payloads published on one exact topic.
@@ -98,6 +118,27 @@ func (s Source) toIngest() (ingest.Source, error) {
 	return source, source.Validate()
 }
 
+func (s Source) validateInput(topics map[string]bool) error {
+	if s.Pull != nil {
+		if len(s.Pull.headers()) != len(s.Pull.Headers) {
+			return errors.New("a pull header is declared twice with different case")
+		}
+		return ingest.ValidatePull(s.Pull.URL, s.Pull.Interval, s.Pull.Timeout, s.Pull.headers())
+	}
+	if err := ingest.ValidateTopic(s.MQTT.Topic); err != nil {
+		return err
+	}
+	if topics[s.MQTT.Topic] {
+		return fmt.Errorf("topic %q mapped twice", s.MQTT.Topic)
+	}
+	topics[s.MQTT.Topic] = true
+	return nil
+}
+
+func (cfg Config) usesMQTT() bool {
+	return len(cfg.Mappings) > 0 || slices.ContainsFunc(cfg.Sources, func(s Source) bool { return s.MQTT != nil })
+}
+
 // target is one entity property that a mapping or a source reading writes.
 type target struct {
 	origin   string
@@ -119,10 +160,11 @@ func (cfg Config) targets() []target {
 	return targets
 }
 
-// Config describes the store, the MQTT source and the entities Gemel serves.
+// Config describes the store, the inputs and the entities Gemel serves.
 type Config struct {
 	SQLitePath string
-	BrokerURL  string
+	// BrokerURL is required only when a mapping or a source reads MQTT.
+	BrokerURL string
 	// ClientID names the persistent MQTT session, so unacknowledged readings survive a restart; empty means "gemel-<hostname>".
 	ClientID string
 	// Model holds the entities of a building model, created at startup before Entities; a stored entity is
@@ -143,14 +185,16 @@ type Config struct {
 type Gemel struct {
 	store  *sqlite.Store
 	logger *slog.Logger
-	ingest ingest.Config
+	// mqtt is nil when no mapping or source reads MQTT.
+	mqtt  *ingest.Config
+	pulls []ingest.PullConfig
 }
 
 func (cfg Config) validate(now time.Time) error {
 	switch {
 	case cfg.SQLitePath == "":
 		return fmt.Errorf("%w: no SQLite path", ErrInvalidConfig)
-	case cfg.BrokerURL == "":
+	case cfg.BrokerURL == "" && cfg.usesMQTT():
 		return fmt.Errorf("%w: no broker URL", ErrInvalidConfig)
 	case len(cfg.Mappings) == 0 && len(cfg.Sources) == 0:
 		return fmt.Errorf("%w: no mappings or sources", ErrInvalidConfig)
@@ -188,18 +232,16 @@ func (cfg Config) validateInputs() error {
 			return fmt.Errorf("%w: source name %q must be 1 to %d letters, digits, '.', '_' or '-'", ErrInvalidConfig, s.Name, maxSourceNameLen)
 		case names[s.Name]:
 			return fmt.Errorf("%w: source %q declared twice", ErrInvalidConfig, s.Name)
-		case s.MQTT == nil:
-			return fmt.Errorf("%w: source %q has no input", ErrInvalidConfig, s.Name)
-		case ingest.ValidateTopic(s.MQTT.Topic) != nil:
-			return fmt.Errorf("%w: source %q: %w", ErrInvalidConfig, s.Name, ingest.ValidateTopic(s.MQTT.Topic))
-		case topics[s.MQTT.Topic]:
-			return fmt.Errorf("%w: topic %q mapped twice", ErrInvalidConfig, s.MQTT.Topic)
+		case (s.MQTT == nil) == (s.Pull == nil):
+			return fmt.Errorf("%w: source %q needs exactly one input", ErrInvalidConfig, s.Name)
+		}
+		if err := s.validateInput(topics); err != nil {
+			return fmt.Errorf("%w: source %q: %w", ErrInvalidConfig, s.Name, err)
 		}
 		if _, err := s.toIngest(); err != nil {
 			return fmt.Errorf("%w: source %q: %w", ErrInvalidConfig, s.Name, err)
 		}
 		names[s.Name] = true
-		topics[s.MQTT.Topic] = true
 	}
 	return nil
 }
@@ -255,18 +297,24 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	for _, m := range cfg.Mappings {
 		mappings[m.Topic] = ingest.Mapping{EntityID: m.EntityID, Property: m.Property, Unit: m.Unit}
 	}
+	g := &Gemel{store: entities, logger: logger}
 	sources := make(map[string]ingest.Source, len(cfg.Sources))
 	for _, s := range cfg.Sources {
 		source, err := s.toIngest()
 		if err != nil {
 			return nil, errors.Join(fmt.Errorf("%w: source %q: %w", ErrInvalidConfig, s.Name, err), entities.Close())
 		}
+		if s.Pull != nil {
+			g.pulls = append(g.pulls, ingest.PullConfig{
+				Name: s.Name, URL: s.Pull.URL, Headers: s.Pull.headers(), Interval: s.Pull.Interval, Timeout: s.Pull.Timeout,
+				Source: source, Store: entities, History: entities, Now: now, Logger: logger,
+			})
+			continue
+		}
 		sources[s.MQTT.Topic] = source
 	}
-	return &Gemel{
-		store:  entities,
-		logger: logger,
-		ingest: ingest.Config{
+	if cfg.usesMQTT() {
+		g.mqtt = &ingest.Config{
 			BrokerURL: cfg.BrokerURL,
 			ClientID:  clientID(cfg.ClientID),
 			Mappings:  mappings,
@@ -275,8 +323,9 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 			History:   entities,
 			Now:       now,
 			Logger:    logger,
-		},
-	}, nil
+		}
+	}
+	return g, nil
 }
 
 func clientID(configured string) string {
@@ -350,7 +399,7 @@ func warnIfChanged(ctx context.Context, entities store.EntityStore, model core.E
 	return nil
 }
 
-// Serve runs the HTTP API on l and the MQTT ingest until ctx is cancelled or one of them fails.
+// Serve runs the HTTP API on l, the MQTT ingest and every pull source until ctx is cancelled or one of them fails.
 func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -365,11 +414,20 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 		IdleTimeout:       idleTimeout,
 		ErrorLog:          slog.NewLogLogger(g.logger.Handler(), slog.LevelError),
 	}
-	ingestDone := make(chan error, 1)
-	go func() {
-		ingestDone <- ingest.Run(ctx, g.ingest)
-		cancel()
-	}()
+	var collectors []func(context.Context) error
+	if g.mqtt != nil {
+		collectors = append(collectors, func(ctx context.Context) error { return ingest.Run(ctx, *g.mqtt) })
+	}
+	for _, pull := range g.pulls {
+		collectors = append(collectors, func(ctx context.Context) error { return ingest.Poll(ctx, pull) })
+	}
+	ingestDone := make(chan error, len(collectors))
+	for _, collect := range collectors {
+		go func() {
+			ingestDone <- collect(ctx)
+			cancel()
+		}()
+	}
 	httpDone := make(chan error, 1)
 	go func() {
 		httpDone <- server.Serve(l)
@@ -389,7 +447,11 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	if errors.Is(httpErr, http.ErrServerClosed) {
 		httpErr = nil
 	}
-	return errors.Join(httpErr, shutdownErr, <-ingestDone)
+	errs := []error{httpErr, shutdownErr}
+	for range collectors {
+		errs = append(errs, <-ingestDone)
+	}
+	return errors.Join(errs...)
 }
 
 // Close closes the store; call it after Serve has returned.

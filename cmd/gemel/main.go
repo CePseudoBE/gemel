@@ -58,7 +58,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, logger *slog.Logg
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	cfg, err := loadConfig(*configPath, time.Now())
+	cfg, err := loadConfig(*configPath, time.Now(), os.LookupEnv)
 	if err != nil {
 		return err
 	}
@@ -82,7 +82,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, logger *slog.Logg
 }
 
 // loadConfig reads the config file and the model file it names; model properties without observedAt get now.
-func loadConfig(path string, now time.Time) (config, error) {
+func loadConfig(path string, now time.Time, lookupEnv func(string) (string, bool)) (config, error) {
 	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return config{}, fmt.Errorf("load config: %w", err)
@@ -93,7 +93,7 @@ func loadConfig(path string, now time.Time) (config, error) {
 		return config{}, fmt.Errorf("load config %s: %w", path, err)
 	}
 	for _, sourcePath := range cfg.SourcePaths {
-		source, err := loadSource(besideConfig(path, sourcePath))
+		source, err := loadSource(besideConfig(path, sourcePath), lookupEnv)
 		if err != nil {
 			return config{}, err
 		}

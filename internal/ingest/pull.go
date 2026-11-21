@@ -47,19 +47,29 @@ type PullConfig struct {
 	ApplyTimeout time.Duration
 }
 
-func (cfg PullConfig) validate() error {
-	target, err := url.Parse(cfg.URL)
+// ValidatePull reports a pull target that Poll would refuse, wrapping ErrInvalidConfig.
+func ValidatePull(rawURL string, interval, timeout time.Duration, headers http.Header) error {
+	target, err := url.Parse(rawURL)
 	switch {
-	case cfg.Name == "":
-		return fmt.Errorf("%w: pull source with no name", ErrInvalidConfig)
 	case err != nil, target.Scheme != "http" && target.Scheme != "https", target.Hostname() == "":
 		return fmt.Errorf("%w: pull URL must be an absolute http or https URL", ErrInvalidConfig)
 	case target.User != nil:
 		return fmt.Errorf("%w: pull URL must not hold credentials; use a header", ErrInvalidConfig)
-	case cfg.Interval < MinPullInterval || cfg.Interval > maxPullInterval:
+	case interval < MinPullInterval || interval > maxPullInterval:
 		return fmt.Errorf("%w: pull interval must be between %s and %s", ErrInvalidConfig, MinPullInterval, maxPullInterval)
-	case cfg.Timeout < 0 || cfg.Timeout > cfg.Interval:
+	case timeout < 0 || timeout > interval:
 		return fmt.Errorf("%w: pull timeout must be between 0 and the interval", ErrInvalidConfig)
+	}
+	return ValidateHeaders(headers)
+}
+
+func (cfg PullConfig) validate() error {
+	if err := ValidatePull(cfg.URL, cfg.Interval, cfg.Timeout, cfg.Headers); err != nil {
+		return err
+	}
+	switch {
+	case cfg.Name == "":
+		return fmt.Errorf("%w: pull source with no name", ErrInvalidConfig)
 	case cfg.Store == nil:
 		return fmt.Errorf("%w: no store", ErrInvalidConfig)
 	case cfg.History == nil:
@@ -70,9 +80,6 @@ func (cfg PullConfig) validate() error {
 		return fmt.Errorf("%w: no logger", ErrInvalidConfig)
 	case cfg.ApplyTimeout < 0:
 		return fmt.Errorf("%w: negative apply timeout", ErrInvalidConfig)
-	}
-	if err := ValidateHeaders(cfg.Headers); err != nil {
-		return err
 	}
 	return cfg.Source.Validate()
 }

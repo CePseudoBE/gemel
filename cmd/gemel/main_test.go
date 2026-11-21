@@ -166,7 +166,7 @@ func writeModelConfig(t *testing.T, model string) string {
 
 func TestLoadConfigReadsTheModelFile(t *testing.T) {
 	path := writeModelConfig(t, "entities:\n  - id: urn:ngsi-ld:Floor:k2\n  - id: urn:ngsi-ld:Room:k205\n    relationships: {isPartOf: urn:ngsi-ld:Floor:k2}\n")
-	cfg, err := loadConfig(path, time.Now())
+	cfg, err := loadConfig(path, time.Now(), noEnv)
 	if err != nil {
 		t.Fatalf("loadConfig() error = %v", err)
 	}
@@ -184,7 +184,7 @@ func TestLoadConfigResolvesTheModelFromTheConfigFolder(t *testing.T) {
 	if err := os.WriteFile(path, []byte(validYAML+"model: building.yaml\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadConfig(path, time.Now())
+	cfg, err := loadConfig(path, time.Now(), noEnv)
 	if err != nil {
 		t.Fatalf("loadConfig() error = %v", err)
 	}
@@ -194,7 +194,7 @@ func TestLoadConfigResolvesTheModelFromTheConfigFolder(t *testing.T) {
 }
 
 func TestLoadConfigExampleLoadsTheExampleBuilding(t *testing.T) {
-	cfg, err := loadConfig(filepath.Join("..", "..", "gemel.example.yaml"), time.Now())
+	cfg, err := loadConfig(filepath.Join("..", "..", "gemel.example.yaml"), time.Now(), noEnv)
 	if err != nil {
 		t.Fatalf("loadConfig(gemel.example.yaml) error = %v", err)
 	}
@@ -213,7 +213,7 @@ func TestLoadConfigRejectsABadModelFile(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := loadConfig(writeModelConfig(t, tt.model), time.Now())
+			_, err := loadConfig(writeModelConfig(t, tt.model), time.Now(), noEnv)
 			if !errors.Is(err, gemel.ErrInvalidConfig) {
 				t.Errorf("loadConfig() error = %v, want ErrInvalidConfig", err)
 			}
@@ -228,7 +228,7 @@ func TestLoadConfigMissingModelFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := loadConfig(path, time.Now())
+	_, err := loadConfig(path, time.Now(), noEnv)
 	if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, gemel.ErrInvalidConfig) {
 		t.Errorf("loadConfig() error = %v, want fs.ErrNotExist and ErrInvalidConfig", err)
 	}

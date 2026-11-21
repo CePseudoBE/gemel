@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -296,6 +298,36 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 			c.Sources = []gemel.Source{testSource(t, c)}
 			c.Sources[0].Readings[1].Unit = "CEL"
 		}},
+		{"source with two inputs", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Pull = &gemel.PullSource{URL: "https://example.test/api", Interval: time.Minute}
+		}},
+		{"pull source with a file URL", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testPullSource(t, c, "file:///etc/passwd")}
+		}},
+		{"pull source polling every second", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testPullSource(t, c, "https://example.test/api")}
+			c.Sources[0].Pull.Interval = time.Second
+		}},
+		{"pull source with a bad header", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testPullSource(t, c, "https://example.test/api")}
+			c.Sources[0].Pull.Headers = map[string]string{"X-Key": "a\nb"}
+		}},
+		{"pull headers that differ only in case", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testPullSource(t, c, "https://example.test/api")}
+			c.Sources[0].Pull.Headers = map[string]string{"x-api-key": "a", "X-Api-Key": "b"}
+		}},
+		{"mqtt source without a broker", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Mappings = nil
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.BrokerURL = ""
+		}},
 		{"source with no readings", func(t *testing.T, c *gemel.Config) {
 			t.Helper()
 			c.Sources = []gemel.Source{testSource(t, c)}
@@ -365,6 +397,69 @@ func testSource(t *testing.T, c *gemel.Config) gemel.Source {
 			{EntityID: c.Entities[0], Property: "sky", Type: "text", Value: "current.sky"},
 		},
 	}
+}
+
+func TestNewDoesNotEchoPullSecrets(t *testing.T) {
+	tests := []struct {
+		name string
+		pull gemel.PullSource
+	}{
+		{name: "secret in a URL with a bad scheme", pull: gemel.PullSource{URL: "ftp://example.test/?key=s3cret", Interval: time.Minute}},
+		{name: "secret in a URL with a control character", pull: gemel.PullSource{URL: "https://example.test/?key=s3cret\x7f", Interval: time.Minute}},
+		{name: "secret in a header with a newline", pull: gemel.PullSource{
+			URL: "https://example.test/api", Interval: time.Minute, Headers: map[string]string{"X-Api-Key": "s3cret\n"},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfig(t, "tcp://127.0.0.1:1883")
+			source := testPullSource(t, &cfg, "")
+			source.Pull = &tt.pull
+			cfg.Sources = []gemel.Source{source}
+			_, err := gemel.New(t.Context(), cfg)
+			if !errors.Is(err, gemel.ErrInvalidConfig) {
+				t.Fatalf("New() error = %v, want ErrInvalidConfig", err)
+			}
+			if strings.Contains(err.Error(), "s3cret") {
+				t.Errorf("error %q holds the secret", err)
+			}
+		})
+	}
+}
+
+func testPullSource(t *testing.T, c *gemel.Config, url string) gemel.Source {
+	t.Helper()
+	source := testSource(t, c)
+	source.MQTT = nil
+	source.Pull = &gemel.PullSource{URL: url, Interval: time.Minute}
+	return source
+}
+
+func TestServePollsPullSourcesWithoutABroker(t *testing.T) {
+	var gotKey atomic.Value
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey.Store(r.Header.Get("X-Api-Key"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"current": {"t": 4.5, "at": 1767258000, "sky": "clear"}}`))
+	}))
+	t.Cleanup(api.Close)
+	cfg := validConfig(t, "")
+	cfg.Mappings = nil
+	cfg.Sources = []gemel.Source{testPullSource(t, &cfg, api.URL)}
+	cfg.Sources[0].Pull.Headers = map[string]string{"x-api-key": "s3cret"}
+	g := newGemel(t, cfg)
+	addr, cancel, done := serveInBackground(t, g)
+
+	url := "http://" + addr + "/ngsi-ld/v1/entities/" + testEntityURN
+	poll(t, "outside 4.5 through the API", func() bool {
+		return strings.Contains(getBody(t, url), `"value":4.5`)
+	})
+	if key, _ := gotKey.Load().(string); key != "s3cret" {
+		t.Errorf("X-Api-Key = %q, want the configured header", key)
+	}
+
+	cancel()
+	requireServeReturnsNil(t, done)
 }
 
 func TestServeAppliesSourceReadings(t *testing.T) {

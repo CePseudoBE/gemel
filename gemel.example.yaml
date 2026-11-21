@@ -6,7 +6,7 @@ listen: 127.0.0.1:8080
 # SQLite database file, created on first start.
 sqlite: gemel.db
 
-# MQTT broker; a local mosquitto listens on port 1883 by default.
+# MQTT broker, needed by mappings and MQTT sources; a local mosquitto listens on port 1883 by default.
 broker: tcp://localhost:1883
 
 # Name of the persistent MQTT session; readings whose write failed are redelivered under it.
@@ -23,6 +23,25 @@ model: examples/building.yaml
 # IDs follow urn:ngsi-ld:<Type>:<id>.
 # entities:
 #   - urn:ngsi-ld:Room:k999
+
+# Optional source files, one per input, resolved from the folder of this config file.
+# A source reads several properties from each JSON payload of one MQTT topic or one HTTP API:
+#   name: weather
+#   pull:
+#     url: https://api.example.test/v1/current?key=${WEATHER_KEY}
+#     interval: 5m
+#     headers:
+#       Authorization: Bearer ${WEATHER_TOKEN}
+#   readings:
+#     - entity: urn:ngsi-ld:Room:k205
+#       property: outside
+#       unit: CEL
+#       value: current.temperature_2m
+#       observedAt: current.time
+# ${NAME} is read from the environment at startup and inserted as is, so URL-escape a key
+# with & # + or %. Prefer https: keys in an http URL or header travel in clear text.
+# sources:
+#   - examples/sources/weather.yaml
 
 # Each mapping feeds the readings of one MQTT topic into one entity property.
 # Payload: {"value": 21.5} or {"value": 21.5, "observedAt": "2026-01-01T10:00:00Z"}.

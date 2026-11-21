@@ -7,6 +7,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -21,6 +25,12 @@ type sourceFile struct {
 	MQTT *struct {
 		Topic string `yaml:"topic"`
 	} `yaml:"mqtt"`
+	Pull *struct {
+		URL      string            `yaml:"url"`
+		Interval time.Duration     `yaml:"interval"`
+		Timeout  time.Duration     `yaml:"timeout"`
+		Headers  map[string]string `yaml:"headers"`
+	} `yaml:"pull"`
 	Readings []struct {
 		Entity     core.EntityID `yaml:"entity"`
 		Property   string        `yaml:"property"`
@@ -31,13 +41,33 @@ type sourceFile struct {
 	} `yaml:"readings"`
 }
 
-func loadSource(path string) (gemel.Source, error) {
+// envReference matches ${NAME}, the only form expanded, so a literal "$" stays as it is.
+var envReference = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// expandEnv replaces each ${NAME} with its environment value; the error names the variable, never a value.
+func expandEnv(s string, lookupEnv func(string) (string, bool)) (string, error) {
+	var missing []string
+	expanded := envReference.ReplaceAllStringFunc(s, func(ref string) string {
+		name := envReference.FindStringSubmatch(ref)[1]
+		value, ok := lookupEnv(name)
+		if !ok && !slices.Contains(missing, name) {
+			missing = append(missing, name)
+		}
+		return value
+	})
+	if len(missing) > 0 {
+		return "", fmt.Errorf("%w: environment variables not set: %s", gemel.ErrInvalidConfig, strings.Join(missing, ", "))
+	}
+	return expanded, nil
+}
+
+func loadSource(path string, lookupEnv func(string) (string, bool)) (gemel.Source, error) {
 	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return gemel.Source{}, fmt.Errorf("%w: source: %w", gemel.ErrInvalidConfig, err)
 	}
 	defer file.Close()
-	source, err := parseSource(file)
+	source, err := parseSource(file, lookupEnv)
 	if err != nil {
 		return gemel.Source{}, fmt.Errorf("source %s: %w", path, err)
 	}
@@ -45,7 +75,7 @@ func loadSource(path string) (gemel.Source, error) {
 }
 
 // parseSource decodes one source file; gemel.New checks what the file means.
-func parseSource(r io.Reader) (gemel.Source, error) {
+func parseSource(r io.Reader, lookupEnv func(string) (string, bool)) (gemel.Source, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxSourceFileBytes+1))
 	if err != nil {
 		return gemel.Source{}, fmt.Errorf("%w: %w", gemel.ErrInvalidConfig, err)
@@ -69,10 +99,32 @@ func parseSource(r io.Reader) (gemel.Source, error) {
 	if file.MQTT != nil {
 		source.MQTT = &gemel.MQTTSource{Topic: file.MQTT.Topic}
 	}
+	if file.Pull != nil {
+		pull, err := expandPull(file.Pull.URL, file.Pull.Headers, lookupEnv)
+		if err != nil {
+			return gemel.Source{}, err
+		}
+		pull.Interval, pull.Timeout = file.Pull.Interval, file.Pull.Timeout
+		source.Pull = &pull
+	}
 	for _, r := range file.Readings {
 		source.Readings = append(source.Readings, gemel.Reading{
 			EntityID: r.Entity, Property: r.Property, Unit: r.Unit, Type: r.Type, Value: r.Value, ObservedAt: r.ObservedAt,
 		})
 	}
 	return source, nil
+}
+
+func expandPull(rawURL string, headers map[string]string, lookupEnv func(string) (string, bool)) (gemel.PullSource, error) {
+	expandedURL, err := expandEnv(rawURL, lookupEnv)
+	if err != nil {
+		return gemel.PullSource{}, fmt.Errorf("pull url: %w", err)
+	}
+	pull := gemel.PullSource{URL: expandedURL, Headers: make(map[string]string, len(headers))}
+	for name, value := range headers {
+		if pull.Headers[name], err = expandEnv(value, lookupEnv); err != nil {
+			return gemel.PullSource{}, fmt.Errorf("pull header %q: %w", name, err)
+		}
+	}
+	return pull, nil
 }
