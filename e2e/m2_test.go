@@ -260,17 +260,17 @@ func TestM2Gate(t *testing.T) {
 		}
 		for _, r := range reports {
 			if r.Name == "sparc" {
-				return r.Stored == 6, fmt.Sprint(sparcPolls.Load(), " polls, ", body)
+				return r.Stored == 18, fmt.Sprint(sparcPolls.Load(), " polls, ", body)
 			}
 		}
 		return false, body
 	})
 	checkSPARC(t, baseURL)
-	for _, attr := range []string{"pm25", "temperature"} {
+	for _, attr := range []string{"temperature", "co2", "relativeHumidity", "atmosphericPressure", "batteryVoltage"} {
 		var history map[string][]struct {
 			Value any `json:"value"`
 		}
-		url := baseURL + "/ngsi-ld/v1/temporal/entities/urn:ngsi-ld:Device:sparc-001?attrs=" + attr +
+		url := baseURL + "/ngsi-ld/v1/temporal/entities/urn:ngsi-ld:Device:test-001?attrs=" + attr +
 			"&timerel=between&timeAt=2026-11-21T00:00:00Z&endTimeAt=2026-11-22T00:00:00Z"
 		last := getJSON(t, url, &history)
 		if len(history[attr]) != 1 {
@@ -279,7 +279,7 @@ func TestM2Gate(t *testing.T) {
 	}
 }
 
-// checkSPARC checks the two sensors of the fixture: one with pm25 and temperature, one with temperature only.
+// checkSPARC checks the two sensors of the fixture: all five metrics on the first, no co2 on the second.
 func checkSPARC(t *testing.T, baseURL string) {
 	t.Helper()
 	type property struct {
@@ -288,12 +288,18 @@ func checkSPARC(t *testing.T, baseURL string) {
 		ObservedAt string `json:"observedAt"`
 	}
 	want := map[string]map[string]property{
-		"urn:ngsi-ld:Device:sparc-001": {
-			"pm25":        {Value: 12.4, UnitCode: "µg/m³", ObservedAt: "2026-11-21T10:00:00Z"},
-			"temperature": {Value: 18.2, UnitCode: "°C", ObservedAt: "2026-11-21T10:00:00Z"},
+		"urn:ngsi-ld:Device:test-001": {
+			"temperature":         {Value: 17.74, UnitCode: "CEL", ObservedAt: "2026-11-21T10:00:00Z"},
+			"co2":                 {Value: 413.0, UnitCode: "59", ObservedAt: "2026-11-21T10:00:00Z"},
+			"relativeHumidity":    {Value: 39.3, UnitCode: "P1", ObservedAt: "2026-11-21T10:00:00Z"},
+			"atmosphericPressure": {Value: 1003.7, UnitCode: "A97", ObservedAt: "2026-11-21T10:00:00Z"},
+			"batteryVoltage":      {Value: 3.612, UnitCode: "VLT", ObservedAt: "2026-11-21T10:00:00Z"},
 		},
-		"urn:ngsi-ld:Device:sparc-002": {
-			"temperature": {Value: 17.5, UnitCode: "°C", ObservedAt: "2026-11-21T10:05:00Z"},
+		"urn:ngsi-ld:Device:test-002": {
+			"temperature":         {Value: 18.1, UnitCode: "CEL", ObservedAt: "2026-11-21T10:05:00Z"},
+			"relativeHumidity":    {Value: 41.2, UnitCode: "P1", ObservedAt: "2026-11-21T10:05:00Z"},
+			"atmosphericPressure": {Value: 1003.5, UnitCode: "A97", ObservedAt: "2026-11-21T10:05:00Z"},
+			"batteryVoltage":      {Value: 3.587, UnitCode: "VLT", ObservedAt: "2026-11-21T10:05:00Z"},
 		},
 	}
 	for urn, properties := range want {

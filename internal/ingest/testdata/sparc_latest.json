@@ -1,18 +1,24 @@
 [
   {
-    "device_id": "urn:ngsi-ld:Device:sparc-001",
+    "device_id": "urn:ngsi-ld:Device:test-001",
     "time": "2026-11-21T10:00:00Z",
     "measurements": {
-      "pm25": {"value": 12.4, "unit": "µg/m³"},
-      "temperature": {"value": 18.2, "unit": "°C"}
+      "temperature": {"value": 17.74, "unit": "CEL"},
+      "co2": {"value": 413, "unit": "59"},
+      "relativeHumidity": {"value": 39.3, "unit": "P1"},
+      "atmosphericPressure": {"value": 1003.7, "unit": "A97"},
+      "batteryVoltage": {"value": 3.612, "unit": "VLT"}
     },
     "location": {"type": "Point", "coordinates": [4.3817, 50.8126]}
   },
   {
-    "device_id": "urn:ngsi-ld:Device:sparc-002",
+    "device_id": "urn:ngsi-ld:Device:test-002",
     "time": "2026-11-21T10:05:00Z",
     "measurements": {
-      "temperature": {"value": 17.5, "unit": "°C"}
+      "temperature": {"value": 18.1, "unit": "CEL"},
+      "relativeHumidity": {"value": 41.2, "unit": "P1"},
+      "atmosphericPressure": {"value": 1003.5, "unit": "A97"},
+      "batteryVoltage": {"value": 3.587, "unit": "VLT"}
     },
     "location": {"type": "Point", "coordinates": [4.3832, 50.8141]}
   }

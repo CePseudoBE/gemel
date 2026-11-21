@@ -42,9 +42,15 @@ func TestEachReadsTheSPARCFixture(t *testing.T) {
 		t.Fatalf("errors = %v, want none", errs)
 	}
 	want := []string{
-		"urn:ngsi-ld:Device:sparc-001 pm25 12.4 µg/m³ 2026-11-21T10:00:00Z",
-		"urn:ngsi-ld:Device:sparc-001 temperature 18.2 °C 2026-11-21T10:00:00Z",
-		"urn:ngsi-ld:Device:sparc-002 temperature 17.5 °C 2026-11-21T10:05:00Z",
+		"urn:ngsi-ld:Device:test-001 atmosphericPressure 1003.7 A97 2026-11-21T10:00:00Z",
+		"urn:ngsi-ld:Device:test-001 batteryVoltage 3.612 VLT 2026-11-21T10:00:00Z",
+		"urn:ngsi-ld:Device:test-001 co2 413 59 2026-11-21T10:00:00Z",
+		"urn:ngsi-ld:Device:test-001 relativeHumidity 39.3 P1 2026-11-21T10:00:00Z",
+		"urn:ngsi-ld:Device:test-001 temperature 17.74 CEL 2026-11-21T10:00:00Z",
+		"urn:ngsi-ld:Device:test-002 atmosphericPressure 1003.5 A97 2026-11-21T10:05:00Z",
+		"urn:ngsi-ld:Device:test-002 batteryVoltage 3.587 VLT 2026-11-21T10:05:00Z",
+		"urn:ngsi-ld:Device:test-002 relativeHumidity 41.2 P1 2026-11-21T10:05:00Z",
+		"urn:ngsi-ld:Device:test-002 temperature 18.1 CEL 2026-11-21T10:05:00Z",
 	}
 	if len(changes) != len(want) {
 		t.Fatalf("changes = %+v, want %d", changes, len(want))
@@ -283,8 +289,8 @@ func TestPollCreatesTheEntitiesOfAnEachSource(t *testing.T) {
 
 	select {
 	case changes := <-h.store.applied:
-		if len(changes) != 3 {
-			t.Errorf("applied %d changes, want 3", len(changes))
+		if len(changes) != 9 {
+			t.Errorf("applied %d changes, want 9", len(changes))
 		}
 	case <-time.After(testDeadline):
 		t.Fatal("nothing applied")
@@ -299,7 +305,7 @@ func TestPollCreatesTheEntitiesOfAnEachSource(t *testing.T) {
 	h.nextWait(t)
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if want := []string{"urn:ngsi-ld:Device:sparc-001", "urn:ngsi-ld:Device:sparc-002"}; !slices.Equal(st.created, want) {
+	if want := []string{"urn:ngsi-ld:Device:test-001", "urn:ngsi-ld:Device:test-002"}; !slices.Equal(st.created, want) {
 		t.Errorf("created = %v, want each device once over two polls", st.created)
 	}
 }
