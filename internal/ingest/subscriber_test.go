@@ -262,6 +262,17 @@ func (r *recorder) has(level slog.Level, topic string) bool {
 	return false
 }
 
+func (r *recorder) hasErrContaining(level slog.Level, text string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, rec := range *r.records {
+		if rec.level == level && strings.Contains(rec.attrs["err"], text) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *recorder) waitFor(t *testing.T, level slog.Level, topic string) {
 	t.Helper()
 	poll(t, testDeadline, fmt.Sprintf("a %s log record with topic %q", level, topic), func() bool { return r.has(level, topic) })
@@ -624,5 +635,110 @@ func TestRunHistoryFailureSkipsApply(t *testing.T) {
 				t.Errorf("Append calls = %d, want 2", calls)
 			}
 		})
+	}
+}
+
+func TestRunSourceWritesGoodReadingsAndSkipsBadOnes(t *testing.T) {
+	srv, url := startBroker(t)
+	st := newFakeStore()
+	log := newRecorder()
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	cfg := testConfig(url, st, slog.New(log), room)
+	cfg.Mappings = nil
+	cfg.Sources = map[string]ingest.Source{testTopic: {Readings: []ingest.Reading{
+		{EntityID: room, Property: "temperature", Unit: "celsius", Value: mustParsePath(t, "t")},
+		{EntityID: room, Property: "humidity", Unit: "percent", Value: mustParsePath(t, "h")},
+	}}}
+	startRun(t, cfg)
+	waitSubscribed(t, srv, testTopic)
+
+	publish(t, srv, testTopic, `{"t": 21.5}`)
+
+	if got := st.next(t); got.Name != "temperature" {
+		t.Errorf("Name = %q, want temperature", got.Name)
+	}
+	log.waitFor(t, slog.LevelWarn, testTopic)
+	if !log.hasErrContaining(slog.LevelWarn, "humidity") {
+		t.Error("no warning names the humidity reading")
+	}
+}
+
+func TestRunSourceWritesAllReadingsOfAPayloadInOneBatch(t *testing.T) {
+	srv, url := startBroker(t)
+	calls := &callLog{}
+	st := newFakeStore()
+	st.log = calls
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	cfg := testConfig(url, st, slog.New(newRecorder()), room)
+	cfg.History = &fakeHistory{log: calls}
+	cfg.Mappings = nil
+	cfg.Sources = map[string]ingest.Source{testTopic: {Readings: []ingest.Reading{
+		{EntityID: room, Property: "temperature", Unit: "celsius", Value: mustParsePath(t, "t")},
+		{EntityID: room, Property: "humidity", Unit: "percent", Value: mustParsePath(t, "h")},
+	}}}
+	startRun(t, cfg)
+	waitSubscribed(t, srv, testTopic)
+
+	publish(t, srv, testTopic, `{"t": 21.5, "h": 40}`)
+
+	select {
+	case changes := <-st.applied:
+		if len(changes) != 2 {
+			t.Errorf("Apply received %d changes, want 2", len(changes))
+		}
+	case <-time.After(testDeadline):
+		t.Fatal("timed out waiting for Apply")
+	}
+	if got, want := calls.get(), []string{"append 2", "apply 2"}; !slices.Equal(got, want) {
+		t.Errorf("calls = %v, want %v", got, want)
+	}
+}
+
+func TestRunRejectsInvalidSources(t *testing.T) {
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	good := ingest.Reading{EntityID: room, Property: "temperature", Unit: "celsius", Value: mustParsePath(t, "t")}
+	tests := []struct {
+		name   string
+		modify func(*ingest.Reading)
+		twice  bool
+	}{
+		{name: "no entity", modify: func(r *ingest.Reading) { r.EntityID = core.EntityID{} }},
+		{name: "no value path", modify: func(r *ingest.Reading) { r.Value = nil }},
+		{name: "unknown type", modify: func(r *ingest.Reading) { r.Kind = "float" }},
+		{name: "empty property", modify: func(r *ingest.Reading) { r.Property = "" }},
+		{name: "reserved property", modify: func(r *ingest.Reading) { r.Property = "type" }},
+		{name: "unit with a control character", modify: func(r *ingest.Reading) { r.Unit = "c\n" }},
+		{name: "same property twice", modify: func(*ingest.Reading) {}, twice: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reading := good
+			tt.modify(&reading)
+			readings := []ingest.Reading{reading}
+			if tt.twice {
+				readings = append(readings, reading)
+			}
+			cfg := testConfig("tcp://127.0.0.1:1", newFakeStore(), slog.New(newRecorder()), room)
+			cfg.Mappings = nil
+			cfg.Sources = map[string]ingest.Source{testTopic: {Readings: readings}}
+			if err := ingest.Run(t.Context(), cfg); !errors.Is(err, ingest.ErrInvalidConfig) {
+				t.Errorf("Run() = %v, want ErrInvalidConfig", err)
+			}
+		})
+	}
+	cfg := testConfig("tcp://127.0.0.1:1", newFakeStore(), slog.New(newRecorder()), room)
+	cfg.Mappings = nil
+	cfg.Sources = map[string]ingest.Source{testTopic: {}}
+	if err := ingest.Run(t.Context(), cfg); !errors.Is(err, ingest.ErrInvalidConfig) {
+		t.Errorf("Run() with no readings = %v, want ErrInvalidConfig", err)
+	}
+}
+
+func TestRunRejectsATopicInBothMappingsAndSources(t *testing.T) {
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	cfg := testConfig("tcp://127.0.0.1:1", newFakeStore(), slog.New(newRecorder()), room)
+	cfg.Sources = map[string]ingest.Source{testTopic: {Readings: []ingest.Reading{{EntityID: room, Property: "humidity", Value: mustParsePath(t, "h")}}}}
+	if err := ingest.Run(t.Context(), cfg); !errors.Is(err, ingest.ErrInvalidConfig) {
+		t.Errorf("Run() error = %v, want ErrInvalidConfig", err)
 	}
 }

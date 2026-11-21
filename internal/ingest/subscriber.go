@@ -30,7 +30,9 @@ type Config struct {
 	BrokerURL string
 	// Mappings maps each exact MQTT topic to the mapping of its payloads.
 	Mappings map[string]Mapping
-	Store    store.EntityStore
+	// Sources maps each exact MQTT topic to the source of its payloads; a topic is in Mappings or Sources, not both.
+	Sources map[string]Source
+	Store   store.EntityStore
 	// History receives each reading before Store, so a redelivered message never leaves a current value without its history.
 	History store.HistoryStore
 	Now     func() time.Time
@@ -41,8 +43,8 @@ type Config struct {
 
 func (cfg Config) validate() error {
 	switch {
-	case len(cfg.Mappings) == 0:
-		return fmt.Errorf("%w: no mappings", ErrInvalidConfig)
+	case len(cfg.Mappings) == 0 && len(cfg.Sources) == 0:
+		return fmt.Errorf("%w: no mappings or sources", ErrInvalidConfig)
 	case cfg.Store == nil:
 		return fmt.Errorf("%w: no store", ErrInvalidConfig)
 	case cfg.History == nil:
@@ -53,6 +55,14 @@ func (cfg Config) validate() error {
 		return fmt.Errorf("%w: no logger", ErrInvalidConfig)
 	case cfg.ApplyTimeout < 0:
 		return fmt.Errorf("%w: negative apply timeout", ErrInvalidConfig)
+	}
+	for topic, source := range cfg.Sources {
+		if _, ok := cfg.Mappings[topic]; ok {
+			return fmt.Errorf("%w: topic %q is in both mappings and sources", ErrInvalidConfig, topic)
+		}
+		if err := source.Validate(); err != nil {
+			return fmt.Errorf("topic %q: %w", topic, err)
+		}
 	}
 	return nil
 }
@@ -90,21 +100,36 @@ func Run(ctx context.Context, cfg Config) error {
 // subscribe runs on every connection because a clean session drops subscriptions on reconnect.
 func subscribe(ctx context.Context, client mqtt.Client, cfg Config) {
 	for topic, mapping := range cfg.Mappings {
-		token := client.Subscribe(topic, 1, func(_ mqtt.Client, message mqtt.Message) {
-			handle(ctx, cfg, mapping, topic, message.Payload())
+		subscribeTopic(ctx, client, cfg, topic, func(payload []byte, receivedAt time.Time) ([]core.Change, []error) {
+			change, err := mapping.Change(payload, receivedAt)
+			if err != nil {
+				return nil, []error{err}
+			}
+			return []core.Change{change}, nil
 		})
-		token.Wait()
-		if err := token.Error(); err != nil {
-			cfg.Logger.ErrorContext(ctx, "subscribe failed", "topic", topic, "err", err)
-			continue
-		}
-		if result, ok := token.(*mqtt.SubscribeToken); ok && result.Result()[topic] == subscriptionRefused {
-			cfg.Logger.ErrorContext(ctx, "subscription refused by the broker", "topic", topic)
-		}
+	}
+	for topic, source := range cfg.Sources {
+		subscribeTopic(ctx, client, cfg, topic, source.Changes)
 	}
 }
 
-func handle(ctx context.Context, cfg Config, mapping Mapping, topic string, payload []byte) {
+type parseFunc func(payload []byte, receivedAt time.Time) ([]core.Change, []error)
+
+func subscribeTopic(ctx context.Context, client mqtt.Client, cfg Config, topic string, parse parseFunc) {
+	token := client.Subscribe(topic, 1, func(_ mqtt.Client, message mqtt.Message) {
+		handle(ctx, cfg, topic, message.Payload(), parse)
+	})
+	token.Wait()
+	if err := token.Error(); err != nil {
+		cfg.Logger.ErrorContext(ctx, "subscribe failed", "topic", topic, "err", err)
+		return
+	}
+	if result, ok := token.(*mqtt.SubscribeToken); ok && result.Result()[topic] == subscriptionRefused {
+		cfg.Logger.ErrorContext(ctx, "subscription refused by the broker", "topic", topic)
+	}
+}
+
+func handle(ctx context.Context, cfg Config, topic string, payload []byte, parse parseFunc) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -113,14 +138,17 @@ func handle(ctx context.Context, cfg Config, mapping Mapping, topic string, payl
 		logger.WarnContext(ctx, "payload too large, message skipped", "bytes", len(payload))
 		return
 	}
-	change, err := mapping.Change(payload, cfg.Now())
-	if err != nil {
-		logger.WarnContext(ctx, "invalid payload, message skipped", "err", err)
+	changes, errs := parse(payload, cfg.Now())
+	if len(changes) == 0 {
+		logger.WarnContext(ctx, "invalid payload, message skipped", "err", errors.Join(errs...))
 		return
+	}
+	for _, err := range errs {
+		logger.WarnContext(ctx, "invalid reading skipped", "err", err)
 	}
 	applyCtx, cancel := context.WithTimeout(ctx, cfg.ApplyTimeout)
 	defer cancel()
-	err = appendThenApply(applyCtx, cfg, []core.Change{change})
+	err := appendThenApply(applyCtx, cfg, changes)
 	switch {
 	case err == nil, ctx.Err() != nil:
 	case errors.Is(err, core.ErrInvalidChange), errors.Is(err, store.ErrNotFound):

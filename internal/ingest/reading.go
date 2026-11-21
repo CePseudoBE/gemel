@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -196,4 +197,54 @@ func notInFuture(observedAt, receivedAt time.Time) (time.Time, error) {
 		return receivedAt, nil
 	}
 	return observedAt, nil
+}
+
+// Source turns each payload of one topic or endpoint into changes of several properties.
+type Source struct {
+	Readings []Reading
+}
+
+// Validate reports a source whose readings could never be stored, wrapping ErrInvalidConfig.
+func (s Source) Validate() error {
+	if len(s.Readings) == 0 {
+		return fmt.Errorf("%w: source with no readings", ErrInvalidConfig)
+	}
+	seen := make(map[string]bool, len(s.Readings))
+	for _, r := range s.Readings {
+		key := r.EntityID.String() + "." + r.Property
+		if err := errors.Join(core.ValidatePropertyName(r.Property), core.ValidateUnit(r.Unit)); err != nil {
+			return fmt.Errorf("%w: reading %s: %w", ErrInvalidConfig, key, err)
+		}
+		switch {
+		case r.EntityID == core.EntityID{}:
+			return fmt.Errorf("%w: reading %s has no entity", ErrInvalidConfig, key)
+		case r.Value == nil:
+			return fmt.Errorf("%w: reading %s has no value path", ErrInvalidConfig, key)
+		case !slices.Contains([]Kind{"", KindNumber, KindText, KindBool}, r.Kind):
+			return fmt.Errorf("%w: reading %s has unknown type %q", ErrInvalidConfig, key, r.Kind)
+		case seen[key]:
+			return fmt.Errorf("%w: reading %s appears twice", ErrInvalidConfig, key)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// Changes decodes payload once and extracts every reading; a reading that fails is left out and returned as an error.
+func (s Source) Changes(payload []byte, receivedAt time.Time) ([]core.Change, []error) {
+	doc, err := DecodePayload(payload)
+	if err != nil {
+		return nil, []error{err}
+	}
+	changes := make([]core.Change, 0, len(s.Readings))
+	var errs []error
+	for _, reading := range s.Readings {
+		change, err := reading.Change(doc, receivedAt)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s.%s: %w", reading.EntityID, reading.Property, err))
+			continue
+		}
+		changes = append(changes, change)
+	}
+	return changes, errs
 }

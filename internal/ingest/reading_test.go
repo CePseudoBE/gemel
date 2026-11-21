@@ -156,3 +156,27 @@ func TestReadingChange(t *testing.T) {
 		})
 	}
 }
+
+func TestSourceChanges(t *testing.T) {
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	receivedAt := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	source := ingest.Source{Readings: []ingest.Reading{
+		{EntityID: room, Property: "temperature", Unit: "celsius", Value: mustParsePath(t, "t")},
+		{EntityID: room, Property: "humidity", Unit: "percent", Value: mustParsePath(t, "h")},
+		{EntityID: room, Property: "co2", Unit: "ppm", Value: mustParsePath(t, "c")},
+	}}
+
+	changes, errs := source.Changes([]byte(`{"t": 21, "c": 400}`), receivedAt)
+
+	if len(changes) != 2 || changes[0].Name != "temperature" || changes[1].Name != "co2" {
+		t.Errorf("Changes() = %+v, want temperature and co2", changes)
+	}
+	if len(errs) != 1 || !errors.Is(errs[0], ingest.ErrInvalidPayload) || !strings.Contains(errs[0].Error(), "humidity") {
+		t.Errorf("Changes() errors = %v, want one ErrInvalidPayload naming humidity", errs)
+	}
+
+	changes, errs = source.Changes([]byte(`not json`), receivedAt)
+	if len(changes) != 0 || len(errs) != 1 || !errors.Is(errs[0], ingest.ErrInvalidPayload) {
+		t.Errorf("Changes(not json) = %v, %v, want no change and one ErrInvalidPayload", changes, errs)
+	}
+}
