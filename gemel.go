@@ -51,6 +51,14 @@ type Source struct {
 	Readings []Reading
 }
 
+// Collector is custom Go code that brings data in, for sources a source file cannot describe.
+type Collector interface {
+	// Collect runs until ctx is cancelled and must return soon after, or Serve cannot stop. emit stores
+	// changes, history first, and returns the store error so Collect can retry. Gemel restarts Collect
+	// with a growing pause when it returns or panics.
+	Collect(ctx context.Context, emit func(context.Context, []core.Change) error) error
+}
+
 // PushSource receives the payloads that senders POST to /ingest/{name} with "Authorization: Bearer <Token>".
 type PushSource struct {
 	// Token is at least 16 characters without spaces and is never logged.
@@ -195,6 +203,8 @@ type Config struct {
 	Mappings []Mapping
 	// Sources feed several properties from each payload; a topic belongs to one mapping or one source.
 	Sources []Source
+	// Collectors maps a name, unique among sources and collectors, to custom Go code that brings data in.
+	Collectors map[string]Collector
 	// Logger defaults to slog.Default() when nil.
 	Logger *slog.Logger
 	// Now is the clock that receives readings and checks the model; nil means time.Now.
@@ -206,8 +216,9 @@ type Gemel struct {
 	store  *sqlite.Store
 	logger *slog.Logger
 	// mqtt is nil when no mapping or source reads MQTT.
-	mqtt  *ingest.Config
-	pulls []ingest.PullConfig
+	mqtt       *ingest.Config
+	pulls      []ingest.PullConfig
+	collectors []ingest.CollectorConfig
 	// push is nil when no source is pushed to.
 	push http.Handler
 }
@@ -218,8 +229,8 @@ func (cfg Config) validate(now time.Time) error {
 		return fmt.Errorf("%w: no SQLite path", ErrInvalidConfig)
 	case cfg.BrokerURL == "" && cfg.usesMQTT():
 		return fmt.Errorf("%w: no broker URL", ErrInvalidConfig)
-	case len(cfg.Mappings) == 0 && len(cfg.Sources) == 0:
-		return fmt.Errorf("%w: no mappings or sources", ErrInvalidConfig)
+	case len(cfg.Mappings) == 0 && len(cfg.Sources) == 0 && len(cfg.Collectors) == 0:
+		return fmt.Errorf("%w: no mappings, sources or collectors", ErrInvalidConfig)
 	}
 	for _, e := range cfg.Model {
 		if err := errors.Join(core.ValidateEntity(e), core.ValidateNotFuture(e, now)); err != nil {
@@ -264,6 +275,16 @@ func (cfg Config) validateInputs() error {
 			return fmt.Errorf("%w: source %q: %w", ErrInvalidConfig, s.Name, err)
 		}
 		names[s.Name] = true
+	}
+	for name, c := range cfg.Collectors {
+		switch {
+		case !validSourceName(name):
+			return fmt.Errorf("%w: collector name %q must be 1 to %d letters, digits, '.', '_' or '-'", ErrInvalidConfig, name, maxSourceNameLen)
+		case names[name]:
+			return fmt.Errorf("%w: collector %q has the name of a source", ErrInvalidConfig, name)
+		case c == nil:
+			return fmt.Errorf("%w: collector %q is nil", ErrInvalidConfig, name)
+		}
 	}
 	return nil
 }
@@ -346,6 +367,12 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 			return nil, errors.Join(fmt.Errorf("%w: %w", ErrInvalidConfig, err), entities.Close())
 		}
 		g.push = push
+	}
+	for name, c := range cfg.Collectors {
+		g.collectors = append(g.collectors, ingest.CollectorConfig{
+			Name: name, Collect: c.Collect,
+			Store: entities, History: entities, Now: now, Logger: logger,
+		})
 	}
 	if cfg.usesMQTT() {
 		g.mqtt = &ingest.Config{
@@ -433,7 +460,7 @@ func warnIfChanged(ctx context.Context, entities store.EntityStore, model core.E
 	return nil
 }
 
-// Serve runs the HTTP API and push ingest on l, the MQTT ingest and every pull source until ctx is cancelled or one of them fails.
+// Serve runs the HTTP API and push ingest on l, the MQTT ingest, every pull source and every collector until ctx is cancelled or one of them fails.
 func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -457,6 +484,9 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	}
 	for _, pull := range g.pulls {
 		collectors = append(collectors, func(ctx context.Context) error { return ingest.Poll(ctx, pull) })
+	}
+	for _, collector := range g.collectors {
+		collectors = append(collectors, func(ctx context.Context) error { return ingest.RunCollector(ctx, collector) })
 	}
 	ingestDone := make(chan error, len(collectors))
 	for _, collect := range collectors {

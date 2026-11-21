@@ -229,7 +229,7 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 			c.Model = []core.Entity{site}
 			c.Mappings = append(c.Mappings, gemel.Mapping{Topic: "sensors/site/x", EntityID: site.ID, Property: core.Location})
 		}},
-		{"no mappings or sources", func(_ *testing.T, c *gemel.Config) { c.Mappings, c.Sources = nil, nil }},
+		{"no mappings, sources or collectors", func(_ *testing.T, c *gemel.Config) { c.Mappings, c.Sources = nil, nil }},
 		{"source with no name", func(t *testing.T, c *gemel.Config) {
 			t.Helper()
 			c.Sources = []gemel.Source{testSource(t, c)}
@@ -326,6 +326,15 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 			t.Helper()
 			c.Sources = []gemel.Source{testPushSource(t, c)}
 			c.Sources[0].Push.Token = "short"
+		}},
+		{"collector with a bad name", func(_ *testing.T, c *gemel.Config) {
+			c.Collectors = map[string]gemel.Collector{"a/b": collectorFunc(nil)}
+		}},
+		{"nil collector", func(_ *testing.T, c *gemel.Config) { c.Collectors = map[string]gemel.Collector{"meter": nil} }},
+		{"collector named like a source", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Collectors = map[string]gemel.Collector{"weather": collectorFunc(nil)}
 		}},
 		{"push source without a token", func(t *testing.T, c *gemel.Config) {
 			t.Helper()
@@ -440,6 +449,35 @@ func TestNewDoesNotEchoPullSecrets(t *testing.T) {
 			}
 		})
 	}
+}
+
+type collectorFunc func(ctx context.Context, emit func(context.Context, []core.Change) error) error
+
+func (f collectorFunc) Collect(ctx context.Context, emit func(context.Context, []core.Change) error) error {
+	return f(ctx, emit)
+}
+
+func TestServeRunsCollectors(t *testing.T) {
+	cfg := validConfig(t, "")
+	cfg.Mappings = nil
+	cfg.Now = func() time.Time { return time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC) }
+	room := cfg.Entities[0]
+	cfg.Collectors = map[string]gemel.Collector{"meter": collectorFunc(func(ctx context.Context, emit func(context.Context, []core.Change) error) error {
+		change := core.Change{EntityID: room, Name: "power", Property: core.Property{Value: core.NumberValue(4.5), Unit: "KWT", ObservedAt: time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)}}
+		if err := emit(ctx, []core.Change{change}); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return nil
+	})}
+	g := newGemel(t, cfg)
+	addr, cancel, done := serveInBackground(t, g)
+
+	url := "http://" + addr + "/ngsi-ld/v1/entities/" + testEntityURN
+	poll(t, "power 4.5 through the API", func() bool { return strings.Contains(getBody(t, url), `"value":4.5`) })
+
+	cancel()
+	requireServeReturnsNil(t, done)
 }
 
 func testPushSource(t *testing.T, c *gemel.Config) gemel.Source {
