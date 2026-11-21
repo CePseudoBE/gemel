@@ -31,6 +31,9 @@ type sourceFile struct {
 		Timeout  time.Duration     `yaml:"timeout"`
 		Headers  map[string]string `yaml:"headers"`
 	} `yaml:"pull"`
+	Push *struct {
+		Token string `yaml:"token"`
+	} `yaml:"push"`
 	Readings []struct {
 		Entity     core.EntityID `yaml:"entity"`
 		Property   string        `yaml:"property"`
@@ -106,6 +109,13 @@ func parseSource(r io.Reader, lookupEnv func(string) (string, bool)) (gemel.Sour
 		}
 		pull.Interval, pull.Timeout = file.Pull.Interval, file.Pull.Timeout
 		source.Pull = &pull
+	}
+	if file.Push != nil {
+		token, err := expandEnv(file.Push.Token, lookupEnv)
+		if err != nil {
+			return gemel.Source{}, fmt.Errorf("push token: %w", err)
+		}
+		source.Push = &gemel.PushSource{Token: token}
 	}
 	for _, r := range file.Readings {
 		source.Readings = append(source.Readings, gemel.Reading{

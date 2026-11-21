@@ -153,6 +153,26 @@ func TestParseSourceRejectsAMissingVariableInTheURL(t *testing.T) {
 	}
 }
 
+func TestParseSourceReadsAPushTokenFromTheEnvironment(t *testing.T) {
+	yaml := strings.Replace(validSourceYAML, "mqtt:\n  topic: sensors/weather", "push:\n  token: ${PUSH_TOKEN}", 1)
+	lookup := func(name string) (string, bool) { return "pushpushpushpush", name == "PUSH_TOKEN" }
+	source, err := parseSource(strings.NewReader(yaml), lookup)
+	if err != nil {
+		t.Fatalf("parseSource() error = %v", err)
+	}
+	if source.Push == nil || source.Push.Token != "pushpushpushpush" || source.MQTT != nil {
+		t.Errorf("source = %+v, want a push source with the token from the environment", source)
+	}
+}
+
+func TestParseSourceRejectsAMissingVariableInThePushToken(t *testing.T) {
+	yaml := strings.Replace(validSourceYAML, "mqtt:\n  topic: sensors/weather", "push:\n  token: ${PUSH_TOKEN}", 1)
+	_, err := parseSource(strings.NewReader(yaml), noEnv)
+	if !errors.Is(err, gemel.ErrInvalidConfig) || !strings.Contains(err.Error(), "PUSH_TOKEN") {
+		t.Fatalf("parseSource() error = %v, want ErrInvalidConfig naming PUSH_TOKEN", err)
+	}
+}
+
 func TestParseSourceKeepsADollarWithoutBraces(t *testing.T) {
 	yaml := strings.Replace(pullSourceYAML, "Bearer ${WEATHER_TOKEN}", "pa$$word", 1)
 	lookup := func(string) (string, bool) { return "k3y", true }

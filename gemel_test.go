@@ -322,6 +322,21 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 			c.Sources = []gemel.Source{testPullSource(t, c, "https://example.test/api")}
 			c.Sources[0].Pull.Headers = map[string]string{"x-api-key": "a", "X-Api-Key": "b"}
 		}},
+		{"push source with a short token", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testPushSource(t, c)}
+			c.Sources[0].Push.Token = "short"
+		}},
+		{"push source without a token", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testPushSource(t, c)}
+			c.Sources[0].Push.Token = ""
+		}},
+		{"push and mqtt in one source", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Push = &gemel.PushSource{Token: "pushpushpushpush"}
+		}},
 		{"mqtt source without a broker", func(t *testing.T, c *gemel.Config) {
 			t.Helper()
 			c.Mappings = nil
@@ -425,6 +440,73 @@ func TestNewDoesNotEchoPullSecrets(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testPushSource(t *testing.T, c *gemel.Config) gemel.Source {
+	t.Helper()
+	source := testSource(t, c)
+	source.MQTT = nil
+	source.Push = &gemel.PushSource{Token: "pushpushpushpushpush"}
+	return source
+}
+
+func TestServeStoresPushedReadings(t *testing.T) {
+	cfg := validConfig(t, "")
+	cfg.Mappings = nil
+	cfg.Sources = []gemel.Source{testPushSource(t, &cfg)}
+	g := newGemel(t, cfg)
+	addr, cancel, done := serveInBackground(t, g)
+
+	send := func(token string) int {
+		t.Helper()
+		body := strings.NewReader(`{"current": {"t": 4.5, "at": 1767258000, "sky": "clear"}}`)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/ingest/weather", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := send("wrong-token-0123456789"); code != http.StatusUnauthorized {
+		t.Errorf("status with a wrong token = %d, want 401", code)
+	}
+	if code := send("pushpushpushpushpush"); code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", code)
+	}
+	if body := getBody(t, "http://"+addr+"/ngsi-ld/v1/entities/"+testEntityURN); !strings.Contains(body, `"value":4.5`) {
+		t.Errorf("entity = %s, want outside 4.5", body)
+	}
+
+	cancel()
+	requireServeReturnsNil(t, done)
+}
+
+func TestServeHasNoPushRouteWithoutPushSources(t *testing.T) {
+	_, brokerURL := startBroker(t)
+	g := newGemel(t, validConfig(t, brokerURL))
+	addr, cancel, done := serveInBackground(t, g)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/ingest/weather", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("status = %d, want 404 with no push route", resp.StatusCode)
+	}
+
+	cancel()
+	requireServeReturnsNil(t, done)
 }
 
 func testPullSource(t *testing.T, c *gemel.Config, url string) gemel.Source {

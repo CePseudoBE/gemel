@@ -40,6 +40,9 @@ model: examples/building.yaml
 #       observedAt: current.time
 # ${NAME} is read from the environment at startup and inserted as is, so URL-escape a key
 # with & # + or %. Prefer https: keys in an http URL or header travel in clear text.
+# A push source (push: {token: ${PUSH_TOKEN}}) accepts POST /ingest/<name> with
+# "Authorization: Bearer <token>". Use a random token (openssl rand -hex 32) and put
+# Gemel behind a TLS reverse proxy: Gemel itself serves plain HTTP.
 # sources:
 #   - examples/sources/weather.yaml
 

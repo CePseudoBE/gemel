@@ -47,7 +47,14 @@ type Source struct {
 	Name     string
 	MQTT     *MQTTSource
 	Pull     *PullSource
+	Push     *PushSource
 	Readings []Reading
+}
+
+// PushSource receives the payloads that senders POST to /ingest/{name} with "Authorization: Bearer <Token>".
+type PushSource struct {
+	// Token is at least 16 characters without spaces and is never logged.
+	Token string
 }
 
 // PullSource fetches one HTTP JSON API at startup and then after every Interval.
@@ -119,6 +126,9 @@ func (s Source) toIngest() (ingest.Source, error) {
 }
 
 func (s Source) validateInput(topics map[string]bool) error {
+	if s.Push != nil {
+		return ingest.ValidatePushToken(s.Push.Token)
+	}
 	if s.Pull != nil {
 		if len(s.Pull.headers()) != len(s.Pull.Headers) {
 			return errors.New("a pull header is declared twice with different case")
@@ -133,6 +143,16 @@ func (s Source) validateInput(topics map[string]bool) error {
 	}
 	topics[s.MQTT.Topic] = true
 	return nil
+}
+
+func inputCount(s Source) int {
+	count := 0
+	for _, set := range []bool{s.MQTT != nil, s.Pull != nil, s.Push != nil} {
+		if set {
+			count++
+		}
+	}
+	return count
 }
 
 func (cfg Config) usesMQTT() bool {
@@ -188,6 +208,8 @@ type Gemel struct {
 	// mqtt is nil when no mapping or source reads MQTT.
 	mqtt  *ingest.Config
 	pulls []ingest.PullConfig
+	// push is nil when no source is pushed to.
+	push http.Handler
 }
 
 func (cfg Config) validate(now time.Time) error {
@@ -232,7 +254,7 @@ func (cfg Config) validateInputs() error {
 			return fmt.Errorf("%w: source name %q must be 1 to %d letters, digits, '.', '_' or '-'", ErrInvalidConfig, s.Name, maxSourceNameLen)
 		case names[s.Name]:
 			return fmt.Errorf("%w: source %q declared twice", ErrInvalidConfig, s.Name)
-		case (s.MQTT == nil) == (s.Pull == nil):
+		case inputCount(s) != 1:
 			return fmt.Errorf("%w: source %q needs exactly one input", ErrInvalidConfig, s.Name)
 		}
 		if err := s.validateInput(topics); err != nil {
@@ -299,6 +321,7 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	}
 	g := &Gemel{store: entities, logger: logger}
 	sources := make(map[string]ingest.Source, len(cfg.Sources))
+	pushes := make(map[string]ingest.PushSource)
 	for _, s := range cfg.Sources {
 		source, err := s.toIngest()
 		if err != nil {
@@ -311,7 +334,18 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 			})
 			continue
 		}
+		if s.Push != nil {
+			pushes[s.Name] = ingest.PushSource{Token: s.Push.Token, Source: source}
+			continue
+		}
 		sources[s.MQTT.Topic] = source
+	}
+	if len(pushes) > 0 {
+		push, err := ingest.NewPushHandler(ingest.PushConfig{Sources: pushes, Store: entities, History: entities, Now: now, Logger: logger})
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("%w: %w", ErrInvalidConfig, err), entities.Close())
+		}
+		g.push = push
 	}
 	if cfg.usesMQTT() {
 		g.mqtt = &ingest.Config{
@@ -399,12 +433,15 @@ func warnIfChanged(ctx context.Context, entities store.EntityStore, model core.E
 	return nil
 }
 
-// Serve runs the HTTP API on l, the MQTT ingest and every pull source until ctx is cancelled or one of them fails.
+// Serve runs the HTTP API and push ingest on l, the MQTT ingest and every pull source until ctx is cancelled or one of them fails.
 func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	routes := http.NewServeMux()
 	routes.Handle("/ngsi-ld/", api.New(g.store, g.store, g.logger))
+	if g.push != nil {
+		routes.Handle("POST /ingest/{source}", g.push)
+	}
 	routes.Handle("/", web.Handler())
 	server := &http.Server{
 		Handler:           routes,
