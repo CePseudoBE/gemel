@@ -18,6 +18,7 @@ type fileConfig struct {
 	Listen   string          `yaml:"listen"`
 	SQLite   string          `yaml:"sqlite"`
 	Broker   string          `yaml:"broker"`
+	ClientID string          `yaml:"clientID"`
 	Entities []core.EntityID `yaml:"entities"`
 	Model    string          `yaml:"model"`
 	Sources  []string        `yaml:"sources"`
@@ -67,6 +68,7 @@ func parseConfig(r io.Reader) (config, error) {
 		Gemel: gemel.Config{
 			SQLitePath: file.SQLite,
 			BrokerURL:  file.Broker,
+			ClientID:   file.ClientID,
 			Entities:   file.Entities,
 			Mappings:   mappings,
 		},

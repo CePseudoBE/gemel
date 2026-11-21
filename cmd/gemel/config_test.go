@@ -12,6 +12,7 @@ const validYAML = `
 listen: 127.0.0.1:8080
 sqlite: gemel.db
 broker: tcp://127.0.0.1:1883
+clientID: gemel-k
 entities:
   - urn:ngsi-ld:Room:k205
 mappings:
@@ -37,6 +38,8 @@ func TestParseConfig(t *testing.T) {
 		t.Errorf("SQLitePath = %q", cfg.Gemel.SQLitePath)
 	case cfg.Gemel.BrokerURL != "tcp://127.0.0.1:1883":
 		t.Errorf("BrokerURL = %q", cfg.Gemel.BrokerURL)
+	case cfg.Gemel.ClientID != "gemel-k":
+		t.Errorf("ClientID = %q", cfg.Gemel.ClientID)
 	case len(cfg.Gemel.Entities) != 1 || cfg.Gemel.Entities[0] != room:
 		t.Errorf("Entities = %v", cfg.Gemel.Entities)
 	case len(cfg.Gemel.Mappings) != 1:

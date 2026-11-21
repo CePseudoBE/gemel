@@ -20,6 +20,8 @@ const (
 	connectTimeout          = 10 * time.Second
 	disconnectQuiesceMillis = 250
 	defaultApplyTimeout     = 5 * time.Second
+	defaultRedeliveryDelay  = 5 * time.Second
+	maxMQTTStringBytes      = 65535
 	// subscriptionRefused is the MQTT 3.1.1 SUBACK failure code, which paho reports without an error.
 	subscriptionRefused = 0x80
 )
@@ -30,21 +32,29 @@ var ErrInvalidConfig = errors.New("invalid ingest config")
 // Config holds what Run needs to feed MQTT readings into a store.
 type Config struct {
 	BrokerURL string
+	// ClientID names the persistent MQTT session, so it must stay the same across restarts and be unique per broker.
+	ClientID string
 	// Mappings maps each exact MQTT topic to the mapping of its payloads.
 	Mappings map[string]Mapping
 	// Sources maps each exact MQTT topic to the source of its payloads; a topic is in Mappings or Sources, not both.
 	Sources map[string]Source
 	Store   store.EntityStore
 	// History receives each reading before Store, so a redelivered message never leaves a current value without its history.
+	// A redelivered payload without observedAt gets a new receive time, so only payloads with observedAt replay exactly.
 	History store.HistoryStore
 	Now     func() time.Time
 	Logger  *slog.Logger
 	// ApplyTimeout bounds the history and store writes of each reading; zero means 5 seconds.
 	ApplyTimeout time.Duration
+	// RedeliveryDelay is the pause before the new session that redelivers a message whose write failed; zero means 5 seconds.
+	// A delay shorter than ApplyTimeout may retry while a slow write still holds the old connection.
+	RedeliveryDelay time.Duration
 }
 
 func (cfg Config) validate() error {
 	switch {
+	case cfg.ClientID == "" || len(cfg.ClientID) > maxMQTTStringBytes || !utf8.ValidString(cfg.ClientID):
+		return fmt.Errorf("%w: client ID must be 1 to %d bytes of UTF-8", ErrInvalidConfig, maxMQTTStringBytes)
 	case len(cfg.Mappings) == 0 && len(cfg.Sources) == 0:
 		return fmt.Errorf("%w: no mappings or sources", ErrInvalidConfig)
 	case cfg.Store == nil:
@@ -57,6 +67,8 @@ func (cfg Config) validate() error {
 		return fmt.Errorf("%w: no logger", ErrInvalidConfig)
 	case cfg.ApplyTimeout < 0:
 		return fmt.Errorf("%w: negative apply timeout", ErrInvalidConfig)
+	case cfg.RedeliveryDelay < 0:
+		return fmt.Errorf("%w: negative redelivery delay", ErrInvalidConfig)
 	}
 	for topic := range cfg.Mappings {
 		if err := ValidateTopic(topic); err != nil {
@@ -77,13 +89,11 @@ func (cfg Config) validate() error {
 	return nil
 }
 
-const maxTopicBytes = 65535
-
 // ValidateTopic reports a topic that is not one exact MQTT topic, wrapping ErrInvalidConfig.
 func ValidateTopic(topic string) error {
 	switch {
-	case topic == "" || len(topic) > maxTopicBytes:
-		return fmt.Errorf("%w: topic must be 1 to %d bytes", ErrInvalidConfig, maxTopicBytes)
+	case topic == "" || len(topic) > maxMQTTStringBytes:
+		return fmt.Errorf("%w: topic must be 1 to %d bytes", ErrInvalidConfig, maxMQTTStringBytes)
 	case !utf8.ValidString(topic) || strings.ContainsRune(topic, 0):
 		return fmt.Errorf("%w: topic %q is not valid UTF-8 without NUL", ErrInvalidConfig, topic)
 	case strings.ContainsAny(topic, "+#"):
@@ -100,73 +110,126 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.ApplyTimeout == 0 {
 		cfg.ApplyTimeout = defaultApplyTimeout
 	}
+	if cfg.RedeliveryDelay == 0 {
+		cfg.RedeliveryDelay = defaultRedeliveryDelay
+	}
+	routes := cfg.routes()
+	// A failed write leaves its message unacknowledged, and MQTT 3.1.1 only redelivers on a new session.
+	newSession := make(chan struct{}, 1)
+	requestNewSession := func() {
+		select {
+		case newSession <- struct{}{}:
+		default:
+		}
+	}
 	options := mqtt.NewClientOptions().
 		AddBroker(cfg.BrokerURL).
-		SetCleanSession(true).
+		SetClientID(cfg.ClientID).
+		SetCleanSession(false).
+		SetAutoAckDisabled(true).
 		SetAutoReconnect(true).
 		SetConnectTimeout(connectTimeout).
-		SetOnConnectHandler(func(client mqtt.Client) { subscribe(ctx, client, cfg) })
+		SetOnConnectHandler(func(client mqtt.Client) { subscribe(ctx, client, cfg.Logger, routes) }).
+		// A topic left over from an earlier config would otherwise fill the broker's in-flight window.
+		SetDefaultPublishHandler(func(_ mqtt.Client, message mqtt.Message) {
+			cfg.Logger.WarnContext(ctx, "no mapping or source for topic, message skipped", "topic", message.Topic())
+			message.Ack()
+		})
 	client := mqtt.NewClient(options)
+	// Routes go in before Connect because a resumed session redelivers unacknowledged messages right away.
+	for topic, parse := range routes {
+		client.AddRoute(topic, func(_ mqtt.Client, message mqtt.Message) {
+			if handle(ctx, cfg, topic, message.Payload(), parse) {
+				message.Ack()
+				return
+			}
+			requestNewSession()
+		})
+	}
+	if err := connect(ctx, client); err != nil {
+		return fmt.Errorf("connect to MQTT broker %s: %w", cfg.BrokerURL, err)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			client.Disconnect(disconnectQuiesceMillis)
+			return nil
+		case <-newSession:
+		}
+		// Waiting before the disconnect lets the messages already received be handled in order.
+		select {
+		case <-ctx.Done():
+			client.Disconnect(disconnectQuiesceMillis)
+			return nil
+		case <-time.After(cfg.RedeliveryDelay):
+		}
+		client.Disconnect(disconnectQuiesceMillis)
+		if err := connect(ctx, client); err != nil && ctx.Err() == nil {
+			cfg.Logger.WarnContext(ctx, "reconnect for redelivery failed, retrying", "err", err)
+			requestNewSession()
+		}
+	}
+}
+
+func connect(ctx context.Context, client mqtt.Client) error {
 	token := client.Connect()
 	select {
 	case <-token.Done():
+		return token.Error()
 	case <-ctx.Done():
-		client.Disconnect(disconnectQuiesceMillis)
+		// The caller sees ctx cancelled and disconnects, which also ends this connection attempt.
 		return nil
-	}
-	if err := token.Error(); err != nil {
-		return fmt.Errorf("connect to MQTT broker %s: %w", cfg.BrokerURL, err)
-	}
-	<-ctx.Done()
-	client.Disconnect(disconnectQuiesceMillis)
-	return nil
-}
-
-// subscribe runs on every connection because a clean session drops subscriptions on reconnect.
-func subscribe(ctx context.Context, client mqtt.Client, cfg Config) {
-	for topic, mapping := range cfg.Mappings {
-		subscribeTopic(ctx, client, cfg, topic, func(payload []byte, receivedAt time.Time) ([]core.Change, []error) {
-			change, err := mapping.Change(payload, receivedAt)
-			if err != nil {
-				return nil, []error{err}
-			}
-			return []core.Change{change}, nil
-		})
-	}
-	for topic, source := range cfg.Sources {
-		subscribeTopic(ctx, client, cfg, topic, source.Changes)
 	}
 }
 
 type parseFunc func(payload []byte, receivedAt time.Time) ([]core.Change, []error)
 
-func subscribeTopic(ctx context.Context, client mqtt.Client, cfg Config, topic string, parse parseFunc) {
-	token := client.Subscribe(topic, 1, func(_ mqtt.Client, message mqtt.Message) {
-		handle(ctx, cfg, topic, message.Payload(), parse)
-	})
-	token.Wait()
-	if err := token.Error(); err != nil {
-		cfg.Logger.ErrorContext(ctx, "subscribe failed", "topic", topic, "err", err)
-		return
+func (cfg Config) routes() map[string]parseFunc {
+	routes := make(map[string]parseFunc, len(cfg.Mappings)+len(cfg.Sources))
+	for topic, mapping := range cfg.Mappings {
+		routes[topic] = func(payload []byte, receivedAt time.Time) ([]core.Change, []error) {
+			change, err := mapping.Change(payload, receivedAt)
+			if err != nil {
+				return nil, []error{err}
+			}
+			return []core.Change{change}, nil
+		}
 	}
-	if result, ok := token.(*mqtt.SubscribeToken); ok && result.Result()[topic] == subscriptionRefused {
-		cfg.Logger.ErrorContext(ctx, "subscription refused by the broker", "topic", topic)
+	for topic, source := range cfg.Sources {
+		routes[topic] = source.Changes
+	}
+	return routes
+}
+
+// subscribe runs on every connection in case the broker lost the session.
+func subscribe(ctx context.Context, client mqtt.Client, logger *slog.Logger, routes map[string]parseFunc) {
+	for topic := range routes {
+		token := client.Subscribe(topic, 1, nil)
+		token.Wait()
+		if err := token.Error(); err != nil {
+			logger.ErrorContext(ctx, "subscribe failed", "topic", topic, "err", err)
+			continue
+		}
+		if result, ok := token.(*mqtt.SubscribeToken); ok && result.Result()[topic] == subscriptionRefused {
+			logger.ErrorContext(ctx, "subscription refused by the broker", "topic", topic)
+		}
 	}
 }
 
-func handle(ctx context.Context, cfg Config, topic string, payload []byte, parse parseFunc) {
+// handle reports whether the message is done with: stored, or skipped because it can never be stored.
+func handle(ctx context.Context, cfg Config, topic string, payload []byte, parse parseFunc) bool {
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	logger := cfg.Logger.With("topic", topic)
 	if len(payload) > maxPayloadBytes {
 		logger.WarnContext(ctx, "payload too large, message skipped", "bytes", len(payload))
-		return
+		return true
 	}
 	changes, errs := parse(payload, cfg.Now())
 	if len(changes) == 0 {
 		logger.WarnContext(ctx, "invalid payload, message skipped", "err", errors.Join(errs...))
-		return
+		return true
 	}
 	for _, err := range errs {
 		logger.WarnContext(ctx, "invalid reading skipped", "err", err)
@@ -175,11 +238,16 @@ func handle(ctx context.Context, cfg Config, topic string, payload []byte, parse
 	defer cancel()
 	err := appendThenApply(applyCtx, cfg, changes)
 	switch {
-	case err == nil, ctx.Err() != nil:
+	case err == nil:
+		return true
+	case ctx.Err() != nil:
+		return false
 	case errors.Is(err, core.ErrInvalidChange), errors.Is(err, store.ErrNotFound):
 		logger.WarnContext(ctx, "change rejected, message skipped", "err", err)
+		return true
 	default:
-		logger.ErrorContext(ctx, "store failed, message dropped", "err", err)
+		logger.ErrorContext(ctx, "store failed, message left for redelivery", "err", err)
+		return false
 	}
 }
 

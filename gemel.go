@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -122,6 +123,8 @@ func (cfg Config) targets() []target {
 type Config struct {
 	SQLitePath string
 	BrokerURL  string
+	// ClientID names the persistent MQTT session, so unacknowledged readings survive a restart; empty means "gemel-<hostname>".
+	ClientID string
 	// Model holds the entities of a building model, created at startup before Entities; a stored entity is
 	// kept as it is, with a warning when its relationships, place or anchor differ from the model.
 	Model []core.Entity
@@ -265,6 +268,7 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 		logger: logger,
 		ingest: ingest.Config{
 			BrokerURL: cfg.BrokerURL,
+			ClientID:  clientID(cfg.ClientID),
 			Mappings:  mappings,
 			Sources:   sources,
 			Store:     entities,
@@ -273,6 +277,17 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 			Logger:    logger,
 		},
 	}, nil
+}
+
+func clientID(configured string) string {
+	if configured != "" {
+		return configured
+	}
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return "gemel"
+	}
+	return "gemel-" + host
 }
 
 // checkTargetsAgainstStore catches targets that clash with a stored entity kept over a changed model file.

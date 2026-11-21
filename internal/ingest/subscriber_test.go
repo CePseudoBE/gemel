@@ -208,6 +208,7 @@ func (f *fakeStore) next(t *testing.T) core.Change {
 
 type logRecord struct {
 	level slog.Level
+	msg   string
 	attrs map[string]string
 }
 
@@ -234,7 +235,7 @@ func (r *recorder) Handle(_ context.Context, rec slog.Record) error {
 	})
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	*r.records = append(*r.records, logRecord{level: rec.Level, attrs: attrs})
+	*r.records = append(*r.records, logRecord{level: rec.Level, msg: rec.Message, attrs: attrs})
 	return nil
 }
 
@@ -250,6 +251,17 @@ func (r *recorder) WithAttrs(as []slog.Attr) slog.Handler {
 }
 
 func (r *recorder) WithGroup(string) slog.Handler { return r }
+
+func (r *recorder) hasMessage(level slog.Level, msg string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, rec := range *r.records {
+		if rec.level == level && rec.msg == msg {
+			return true
+		}
+	}
+	return false
+}
 
 func (r *recorder) has(level slog.Level, topic string) bool {
 	r.mu.Lock()
@@ -281,6 +293,7 @@ func (r *recorder) waitFor(t *testing.T, level slog.Level, topic string) {
 func testConfig(brokerURL string, st store.EntityStore, logger *slog.Logger, room core.EntityID) ingest.Config {
 	return ingest.Config{
 		BrokerURL: brokerURL,
+		ClientID:  "gemel-test",
 		Mappings:  map[string]ingest.Mapping{testTopic: {EntityID: room, Property: "temperature", Unit: "celsius"}},
 		Store:     st,
 		History:   &fakeHistory{},
@@ -454,6 +467,9 @@ func TestRunResubscribesAfterReconnect(t *testing.T) {
 		t.Fatal("no ingest client connected to the broker")
 	}
 	dropped.Stop(errors.New("dropped by the test"))
+	// Forget the session's subscription so only a resubscribe on connect can bring messages back.
+	h.srv.Topics.Unsubscribe(testTopic, dropped.ID)
+	dropped.State.Subscriptions.Delete(testTopic)
 
 	// Paho waits about 1s before its first reconnect attempt, then backs off.
 	poll(t, reconnectWindow, "the client to resubscribe on a new connection", func() bool {
@@ -466,7 +482,11 @@ func TestRunResubscribesAfterReconnect(t *testing.T) {
 	})
 	publish(t, h.srv, testTopic, `{"value": 2}`)
 
+	// The drop can beat the first PUBACK, so the resumed session may redeliver value 1 first.
 	got := h.store.next(t)
+	if value, _ := got.Property.Value.Number(); value == 1 {
+		got = h.store.next(t)
+	}
 	if value, _ := got.Property.Value.Number(); value != 2 {
 		t.Errorf("Value after reconnect = %v, want 2", got.Property.Value)
 	}
@@ -523,7 +543,15 @@ func TestRunStopsOnContextCancel(t *testing.T) {
 	case <-time.After(testDeadline):
 		t.Fatal("Run did not return after ctx cancellation")
 	}
-	poll(t, testDeadline, "the client to disconnect from the broker", func() bool { return subscriberCount(srv, testTopic) == 0 })
+	// The persistent session keeps the subscription, so check the connection itself.
+	poll(t, testDeadline, "the client to disconnect from the broker", func() bool {
+		for _, cl := range srv.Clients.GetAll() {
+			if !cl.Net.Inline && cl.StopCause() == nil {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func TestRunLogsRefusedSubscription(t *testing.T) {
@@ -545,10 +573,13 @@ func TestRunRejectsIncompleteConfig(t *testing.T) {
 			c.Mappings = map[string]ingest.Mapping{"sensors/#": c.Mappings[testTopic]}
 		}},
 		{name: "no store", modify: func(c *ingest.Config) { c.Store = nil }},
+		{name: "no client ID", modify: func(c *ingest.Config) { c.ClientID = "" }},
+		{name: "client ID that is not UTF-8", modify: func(c *ingest.Config) { c.ClientID = "gemel\xff" }},
 		{name: "no history", modify: func(c *ingest.Config) { c.History = nil }},
 		{name: "no clock", modify: func(c *ingest.Config) { c.Now = nil }},
 		{name: "no logger", modify: func(c *ingest.Config) { c.Logger = nil }},
 		{name: "negative apply timeout", modify: func(c *ingest.Config) { c.ApplyTimeout = -time.Second }},
+		{name: "negative redelivery delay", modify: func(c *ingest.Config) { c.RedeliveryDelay = -time.Second }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -745,4 +776,126 @@ func TestRunRejectsATopicInBothMappingsAndSources(t *testing.T) {
 	if err := ingest.Run(t.Context(), cfg); !errors.Is(err, ingest.ErrInvalidConfig) {
 		t.Errorf("Run() error = %v, want ErrInvalidConfig", err)
 	}
+}
+
+func TestRunRedeliversAMessageWhoseStoreWriteFailed(t *testing.T) {
+	srv, url := startBroker(t)
+	st := newFakeStore(errors.New("disk on fire"))
+	cfg := testConfig(url, st, slog.New(newRecorder()), mustParseID(t, "urn:ngsi-ld:Room:K2.05"))
+	stop := startRun(t, cfg)
+	waitSubscribed(t, srv, testTopic)
+
+	publish(t, srv, testTopic, `{"value": 1}`)
+	st.next(t)
+	stop()
+	startRun(t, cfg)
+
+	if value, _ := st.next(t).Property.Value.Number(); value != 1 {
+		t.Errorf("redelivered value = %v, want 1", value)
+	}
+}
+
+func TestRunDoesNotRedeliverHandledMessages(t *testing.T) {
+	srv, url := startBroker(t)
+	st := newFakeStore()
+	cfg := testConfig(url, st, slog.New(newRecorder()), mustParseID(t, "urn:ngsi-ld:Room:K2.05"))
+	stop := startRun(t, cfg)
+	waitSubscribed(t, srv, testTopic)
+
+	publish(t, srv, testTopic, `not json`)
+	publish(t, srv, testTopic, `{"value": 1}`)
+	st.next(t)
+	waitAcked(t, srv, cfg.ClientID)
+	stop()
+	restarted := newRecorder()
+	cfg.Logger = slog.New(restarted)
+	startRun(t, cfg)
+	waitSubscribed(t, srv, testTopic)
+	publish(t, srv, testTopic, `{"value": 2}`)
+
+	if value, _ := st.next(t).Property.Value.Number(); value != 2 {
+		t.Errorf("first value after the restart = %v, want 2 (a handled message came back)", value)
+	}
+	if restarted.has(slog.LevelWarn, testTopic) {
+		t.Error("the invalid payload was redelivered after the restart")
+	}
+}
+
+func TestRunRedeliversAFailedWriteWithoutARestart(t *testing.T) {
+	srv, url := startBroker(t)
+	st := newFakeStore(errors.New("disk on fire"))
+	cfg := testConfig(url, st, slog.New(newRecorder()), mustParseID(t, "urn:ngsi-ld:Room:K2.05"))
+	cfg.RedeliveryDelay = 10 * time.Millisecond
+	startRun(t, cfg)
+	waitSubscribed(t, srv, testTopic)
+
+	publish(t, srv, testTopic, `{"value": 1}`)
+	st.next(t)
+
+	if value, _ := st.next(t).Property.Value.Number(); value != 1 {
+		t.Errorf("redelivered value = %v, want 1", value)
+	}
+	waitAcked(t, srv, cfg.ClientID)
+}
+
+func TestRunStopsWhileTheRedeliveryReconnectFails(t *testing.T) {
+	srv, url := startBroker(t)
+	st := newFakeStore(errors.New("disk on fire"), errors.New("disk on fire"))
+	log := newRecorder()
+	cfg := testConfig(url, st, slog.New(log), mustParseID(t, "urn:ngsi-ld:Room:K2.05"))
+	cfg.RedeliveryDelay = 50 * time.Millisecond
+	stop := startRun(t, cfg)
+	waitSubscribed(t, srv, testTopic)
+
+	// Two failures fill the new-session signal while the reconnect is still to come.
+	publish(t, srv, testTopic, `{"value": 1}`)
+	publish(t, srv, testTopic, `{"value": 2}`)
+	st.next(t)
+	st.next(t)
+	srv.Listeners.Close("tcp", func(string) {
+		for _, cl := range srv.Clients.GetAll() {
+			if !cl.Net.Inline {
+				cl.Stop(errors.New("listener closed by the test"))
+			}
+		}
+	})
+	poll(t, testDeadline, "a failed reconnect", func() bool {
+		return log.hasMessage(slog.LevelWarn, "reconnect for redelivery failed, retrying")
+	})
+
+	stop()
+}
+
+func waitAcked(t *testing.T, srv *mqtt.Server, clientID string) {
+	t.Helper()
+	poll(t, testDeadline, "the broker to see every message acknowledged", func() bool {
+		cl, ok := srv.Clients.Get(clientID)
+		return ok && cl.State.Inflight.Len() == 0
+	})
+}
+
+func TestRunAcksMessagesOnATopicNoLongerConfigured(t *testing.T) {
+	srv, url := startBroker(t)
+	st := newFakeStore()
+	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
+	const oldTopic = "sensors/removed"
+	cfg := testConfig(url, st, slog.New(newRecorder()), room)
+	cfg.Mappings = map[string]ingest.Mapping{testTopic: cfg.Mappings[testTopic], oldTopic: cfg.Mappings[testTopic]}
+	stop := startRun(t, cfg)
+	waitSubscribed(t, srv, oldTopic)
+	stop()
+
+	log := newRecorder()
+	cfg.Logger = slog.New(log)
+	cfg.Mappings = map[string]ingest.Mapping{testTopic: cfg.Mappings[testTopic]}
+	startRun(t, cfg)
+	waitSubscribed(t, srv, testTopic)
+	publish(t, srv, oldTopic, `{"value": 1}`)
+	publish(t, srv, testTopic, `{"value": 2}`)
+
+	if value, _ := st.next(t).Property.Value.Number(); value != 2 {
+		t.Errorf("applied value = %v, want 2 from the configured topic", value)
+	}
+	log.waitFor(t, slog.LevelWarn, oldTopic)
+	waitAcked(t, srv, cfg.ClientID)
 }

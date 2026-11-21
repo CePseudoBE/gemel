@@ -197,4 +197,4 @@ Files never pass through the API: it returns signed URLs.
 | Building import | YAML model file; entities link to node names in a glTF file |
 | SQLite driver | `modernc.org/sqlite` (no CGO), so cross-builds stay static |
 | History layout | Long format through a `series` table (see Storage model) |
-| MQTT delivery | QoS 1 covers network loss between broker and Gemel, but each message is acknowledged once handled: a message whose store write fails is logged and dropped, so delivery into the store is at most once (manual acks are planned for M2) |
+| MQTT delivery | At least once: QoS 1, a persistent session under a stable client ID, and manual acks. A message is acknowledged once stored or skipped as invalid; a message whose store write fails stays unacknowledged, and ingest opens a new session after a short delay so the broker redelivers it. Messages on topics no longer configured are acknowledged and skipped. Idempotent history makes the redelivery safe. Set `clientID` when the hostname is not stable (containers) |

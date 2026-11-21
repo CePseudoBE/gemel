@@ -9,6 +9,11 @@ sqlite: gemel.db
 # MQTT broker; a local mosquitto listens on port 1883 by default.
 broker: tcp://localhost:1883
 
+# Name of the persistent MQTT session; readings whose write failed are redelivered under it.
+# Defaults to gemel-<hostname>. Set it when the hostname changes, as in a container,
+# and keep it to 23 characters for strict MQTT 3.1.1 brokers.
+# clientID: gemel-k
+
 # Optional building model: entities with relationships, places and static properties,
 # created at startup before the entities below, so isPartOf parents belong in the model.
 # A relative path starts from the folder of this config file. See examples/building.yaml.
