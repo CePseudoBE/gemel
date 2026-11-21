@@ -76,7 +76,7 @@ func validate(e Entity, c Change) error {
 	if err := ValidateChangeName(e, c.Name); err != nil {
 		return err
 	}
-	return validateProperty(c.Property)
+	return ValidateProperty(c.Property)
 }
 
 // ValidateChangeName reports whether a change named name could ever apply to e: the name must be a valid
@@ -120,7 +120,7 @@ func ValidateEntity(e Entity) error {
 		if locationTaken(e, name) {
 			return fmt.Errorf("property %q: %w", name, ErrNameClash)
 		}
-		if err := validateProperty(p); err != nil {
+		if err := ValidateProperty(p); err != nil {
 			return fmt.Errorf("property %q: %w", name, err)
 		}
 	}
@@ -184,7 +184,8 @@ func ValidateUnit(unit string) error {
 	return nil
 }
 
-func validateProperty(p Property) error {
+// ValidateProperty reports whether a store can keep p, with errors wrapping ErrInvalidChange.
+func ValidateProperty(p Property) error {
 	switch {
 	case p.ObservedAt.IsZero():
 		return ErrZeroObservedAt

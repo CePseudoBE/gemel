@@ -535,3 +535,31 @@ func TestValidateNotFuture(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateProperty(t *testing.T) {
+	at := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name     string
+		property core.Property
+		wantErr  error
+	}{
+		{name: "valid", property: core.Property{Value: core.NumberValue(1), Unit: "ppm", ObservedAt: at}},
+		{name: "zero time", property: core.Property{Value: core.NumberValue(1)}, wantErr: core.ErrZeroObservedAt},
+		{name: "empty value", property: core.Property{ObservedAt: at}, wantErr: core.ErrEmptyValue},
+		{name: "year 1000", property: core.Property{Value: core.NumberValue(1), ObservedAt: time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)}, wantErr: core.ErrObservedAtOutOfRange},
+		{name: "year 9999", property: core.Property{Value: core.NumberValue(1), ObservedAt: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)}, wantErr: core.ErrObservedAtOutOfRange},
+		{name: "infinity", property: core.Property{Value: core.NumberValue(math.Inf(1)), ObservedAt: at}, wantErr: core.ErrNonFiniteValue},
+		{name: "text too long", property: core.Property{Value: core.TextValue(strings.Repeat("a", core.MaxTextLen+1)), ObservedAt: at}, wantErr: core.ErrInvalidText},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := core.ValidateProperty(tt.property)
+			if tt.wantErr == nil && err != nil || !errors.Is(err, tt.wantErr) {
+				t.Errorf("ValidateProperty() error = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr != nil && !errors.Is(err, core.ErrInvalidChange) {
+				t.Errorf("ValidateProperty() error = %v, want it to wrap ErrInvalidChange", err)
+			}
+		})
+	}
+}

@@ -41,12 +41,9 @@ func (m Mapping) Change(payload []byte, receivedAt time.Time) (core.Change, erro
 	if reading.ObservedAt != nil {
 		observedAt = *reading.ObservedAt
 	}
-	if observedAt.After(receivedAt.Add(maxClockSkew)) {
-		return core.Change{}, fmt.Errorf("%w: %s is after %s", ErrObservedAtInFuture, observedAt, receivedAt)
-	}
-	// A future time would make late-data ordering drop genuine readings until that time passes.
-	if observedAt.After(receivedAt) {
-		observedAt = receivedAt
+	observedAt, err := notInFuture(observedAt, receivedAt)
+	if err != nil {
+		return core.Change{}, err
 	}
 	return core.Change{
 		EntityID: m.EntityID,
