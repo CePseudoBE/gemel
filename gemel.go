@@ -44,11 +44,43 @@ type Mapping struct {
 // Source feeds the JSON payloads of one input into several entity properties; exactly one input is set.
 type Source struct {
 	// Name identifies the source in logs and status: 1 to 64 letters, digits, '.', '_' or '-'.
-	Name     string
-	MQTT     *MQTTSource
-	Pull     *PullSource
-	Push     *PushSource
+	Name string
+	MQTT *MQTTSource
+	Pull *PullSource
+	Push *PushSource
+	// Readings map fixed paths to fixed entities; Each, set instead, takes the entities from the payload.
 	Readings []Reading
+	Each     *Each
+}
+
+// Each reads a JSON array of entities of one type, creating unknown ones, with one property per measurement.
+type Each struct {
+	// Type is the only entity type an element may name, so a feed cannot write to other entities.
+	Type string
+	// EntityID is a path to the element's NGSI-LD URN, used as the entity ID.
+	EntityID string
+	// ObservedAt is a path to an RFC 3339 string or Unix seconds; empty means the receive time.
+	ObservedAt string
+	// Measurements is a path to a map from property name to {"value": <number>, "unit": "<unit>"}.
+	Measurements string
+}
+
+func (e Each) toIngest() (*ingest.Each, error) {
+	entityID, err := ingest.ParsePath(e.EntityID)
+	if err != nil {
+		return nil, fmt.Errorf("each entity: %w", err)
+	}
+	measurements, err := ingest.ParsePath(e.Measurements)
+	if err != nil {
+		return nil, fmt.Errorf("each measurements: %w", err)
+	}
+	each := &ingest.Each{Type: e.Type, EntityID: entityID, Measurements: measurements}
+	if e.ObservedAt != "" {
+		if each.ObservedAt, err = ingest.ParsePath(e.ObservedAt); err != nil {
+			return nil, fmt.Errorf("each observedAt: %w", err)
+		}
+	}
+	return each, nil
 }
 
 // Collector is custom Go code that brings data in, for sources a source file cannot describe.
@@ -130,6 +162,13 @@ func (s Source) toIngest() (ingest.Source, error) {
 		})
 	}
 	source := ingest.Source{Readings: readings}
+	if s.Each != nil {
+		each, err := s.Each.toIngest()
+		if err != nil {
+			return ingest.Source{}, err
+		}
+		source.Each = each
+	}
 	return source, source.Validate()
 }
 

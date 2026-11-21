@@ -203,10 +203,18 @@ func notInFuture(observedAt, receivedAt time.Time) (time.Time, error) {
 // the changes of one payload are stored together, so a change the store rejects drops the whole payload.
 type Source struct {
 	Readings []Reading
+	// Each, when set instead of Readings, takes entities and properties from the payload itself.
+	Each *Each
 }
 
 // Validate reports a source whose readings could never be stored, wrapping ErrInvalidConfig.
 func (s Source) Validate() error {
+	if s.Each != nil {
+		if len(s.Readings) > 0 {
+			return fmt.Errorf("%w: source with both readings and each", ErrInvalidConfig)
+		}
+		return s.Each.validate()
+	}
 	if len(s.Readings) == 0 {
 		return fmt.Errorf("%w: source with no readings", ErrInvalidConfig)
 	}
@@ -238,6 +246,9 @@ func (s Source) Changes(payload []byte, receivedAt time.Time) ([]core.Change, []
 	doc, err := DecodePayload(payload)
 	if err != nil {
 		return nil, []error{err}
+	}
+	if s.Each != nil {
+		return s.Each.changes(doc, receivedAt)
 	}
 	changes := make([]core.Change, 0, len(s.Readings))
 	var errs []error

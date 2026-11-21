@@ -30,7 +30,7 @@ func NewStatus(name, kind string) *Status {
 }
 
 func (s *Status) recordStored(n int, at time.Time) {
-	if s == nil {
+	if s == nil || n == 0 {
 		return
 	}
 	s.mu.Lock()

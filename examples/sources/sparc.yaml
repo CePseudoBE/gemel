@@ -1,0 +1,14 @@
+# Public SPARC sensors: GET ${SPARC_URL}/api/v1/observations/latest returns a JSON array with
+# one element per sensor, without authentication. Each sensor becomes an entity named by its
+# device_id, created on its first reading, and each key of its measurements map a property.
+# Only Device IDs are accepted, so the feed cannot write to the building model.
+# The API allows 20 requests a second; one poll every 30 seconds is far below that.
+name: sparc
+pull:
+  url: ${SPARC_URL}/api/v1/observations/latest
+  interval: 30s
+each:
+  type: Device
+  entity: device_id
+  observedAt: time
+  measurements: measurements

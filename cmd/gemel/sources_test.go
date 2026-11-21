@@ -173,6 +173,19 @@ func TestParseSourceRejectsAMissingVariableInThePushToken(t *testing.T) {
 	}
 }
 
+func TestParseSourceReadsAnEachBlock(t *testing.T) {
+	yaml := "name: sparc\npull:\n  url: ${SPARC_URL}/api/v1/observations/latest\n  interval: 30s\neach:\n  type: Device\n  entity: device_id\n  observedAt: time\n  measurements: measurements\n"
+	lookup := func(name string) (string, bool) { return "https://sparc.example.test", name == "SPARC_URL" }
+	source, err := parseSource(strings.NewReader(yaml), lookup)
+	if err != nil {
+		t.Fatalf("parseSource() error = %v", err)
+	}
+	want := gemel.Each{Type: "Device", EntityID: "device_id", ObservedAt: "time", Measurements: "measurements"}
+	if source.Each == nil || *source.Each != want || source.Pull.URL != "https://sparc.example.test/api/v1/observations/latest" {
+		t.Errorf("source = %+v, want the each block and the expanded URL", source)
+	}
+}
+
 func TestParseSourceKeepsADollarWithoutBraces(t *testing.T) {
 	yaml := strings.Replace(pullSourceYAML, "Bearer ${WEATHER_TOKEN}", "pa$$word", 1)
 	lookup := func(string) (string, bool) { return "k3y", true }

@@ -14,6 +14,10 @@ Milestone M2: ingestion.
   several properties from each JSON payload through dotted paths (`current.temperature_2m`,
   `items.0.value`), as numbers, text or booleans, with `observedAt` from an RFC 3339 string or
   Unix seconds. Examples in `examples/sources/`.
+- `each:` sources read a JSON array, one element per entity: the entity ID comes from the
+  element (an NGSI-LD URN, created when it is not stored yet) and every key of its measurements
+  map becomes a property with its value and unit. `examples/sources/sparc.yaml` reads the latest
+  public SPARC observations this way, from `${SPARC_URL}`.
 - Three inputs for a source: an MQTT topic, an HTTP JSON API polled every 10 seconds to 24
   hours, or payloads pushed to `POST /ingest/{name}` with a bearer token.
 - `${NAME}` in pull URLs, pull headers, push tokens and `statusToken` is read from the

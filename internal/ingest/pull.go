@@ -120,7 +120,10 @@ func Poll(ctx context.Context, cfg PullConfig) error {
 	}
 	client := &http.Client{Timeout: cfg.Timeout, CheckRedirect: checkRedirect}
 	logger := cfg.Logger.With("source", cfg.Name)
-	writes := Config{Store: cfg.Store, History: cfg.History, Now: cfg.Now, Logger: logger, ApplyTimeout: cfg.ApplyTimeout}
+	writes := Config{
+		Store: cfg.Store, History: cfg.History, Now: cfg.Now, Logger: logger, ApplyTimeout: cfg.ApplyTimeout,
+		createEntities: cfg.Source.Each != nil,
+	}
 	for {
 		if payload, err := fetch(ctx, client, cfg); err != nil {
 			if ctx.Err() == nil {

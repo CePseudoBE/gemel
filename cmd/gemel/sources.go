@@ -34,6 +34,12 @@ type sourceFile struct {
 	Push *struct {
 		Token string `yaml:"token"`
 	} `yaml:"push"`
+	Each *struct {
+		Type         string `yaml:"type"`
+		Entity       string `yaml:"entity"`
+		ObservedAt   string `yaml:"observedAt"`
+		Measurements string `yaml:"measurements"`
+	} `yaml:"each"`
 	Readings []struct {
 		Entity     core.EntityID `yaml:"entity"`
 		Property   string        `yaml:"property"`
@@ -116,6 +122,9 @@ func parseSource(r io.Reader, lookupEnv func(string) (string, bool)) (gemel.Sour
 			return gemel.Source{}, fmt.Errorf("push token: %w", err)
 		}
 		source.Push = &gemel.PushSource{Token: token}
+	}
+	if file.Each != nil {
+		source.Each = &gemel.Each{Type: file.Each.Type, EntityID: file.Each.Entity, ObservedAt: file.Each.ObservedAt, Measurements: file.Each.Measurements}
 	}
 	for _, r := range file.Readings {
 		source.Readings = append(source.Readings, gemel.Reading{

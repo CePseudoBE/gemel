@@ -1,0 +1,19 @@
+[
+  {
+    "device_id": "urn:ngsi-ld:Device:sparc-001",
+    "time": "2026-11-21T10:00:00Z",
+    "measurements": {
+      "pm25": {"value": 12.4, "unit": "µg/m³"},
+      "temperature": {"value": 18.2, "unit": "°C"}
+    },
+    "location": {"type": "Point", "coordinates": [4.3817, 50.8126]}
+  },
+  {
+    "device_id": "urn:ngsi-ld:Device:sparc-002",
+    "time": "2026-11-21T10:05:00Z",
+    "measurements": {
+      "temperature": {"value": 17.5, "unit": "°C"}
+    },
+    "location": {"type": "Point", "coordinates": [4.3832, 50.8141]}
+  }
+]

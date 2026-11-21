@@ -48,6 +48,8 @@ type Config struct {
 	ApplyTimeout time.Duration
 	// Statuses maps a topic to the status its messages update; a topic without one is not tracked.
 	Statuses map[string]*Status
+	// createEntities is set for the writes of an Each source, whose entity IDs come from the payload.
+	createEntities bool
 	// RedeliveryDelay is the pause before the new session that redelivers a message whose write failed; zero means 5 seconds.
 	// A delay shorter than ApplyTimeout may retry while a slow write still holds the old connection.
 	RedeliveryDelay time.Duration
@@ -149,7 +151,9 @@ func Run(ctx context.Context, cfg Config) error {
 				message.Ack()
 				return
 			}
-			if handle(ctx, cfg, logger, status, true, message.Payload(), parse) {
+			routeCfg := cfg
+			routeCfg.createEntities = cfg.Sources[topic].Each != nil
+			if handle(ctx, routeCfg, logger, status, true, message.Payload(), parse) {
 				message.Ack()
 				return
 			}
@@ -244,7 +248,11 @@ func handle(ctx context.Context, cfg Config, logger *slog.Logger, status *Status
 	}
 	applyCtx, cancel := context.WithTimeout(ctx, cfg.ApplyTimeout)
 	defer cancel()
-	err := appendThenApply(applyCtx, cfg, changes)
+	changes, skipped, err := write(applyCtx, cfg, changes)
+	for _, err := range skipped {
+		logger.WarnContext(ctx, "invalid reading skipped", "err", err)
+	}
+	errs = append(errs, skipped...)
 	switch {
 	case err == nil:
 		status.recordFailure(len(errs), errors.Join(errs...), receivedAt)
@@ -265,6 +273,59 @@ func handle(ctx context.Context, cfg Config, logger *slog.Logger, status *Status
 		status.recordFailure(len(errs)+len(changes), err, receivedAt)
 		return false
 	}
+}
+
+// write stores changes; for an Each source it first creates the missing entities and leaves out,
+// as skipped, the changes their entity cannot take, so one bad element never drops the others.
+func write(ctx context.Context, cfg Config, changes []core.Change) ([]core.Change, []error, error) {
+	if !cfg.createEntities {
+		return changes, nil, appendThenApply(ctx, cfg, changes)
+	}
+	kept, skipped, err := prepareEntities(ctx, cfg.Store, changes)
+	if err != nil {
+		return nil, skipped, err
+	}
+	if len(kept) == 0 {
+		return nil, skipped, fmt.Errorf("%w: no reading the entities can take", core.ErrInvalidChange)
+	}
+	return kept, skipped, appendThenApply(ctx, cfg, kept)
+}
+
+func prepareEntities(ctx context.Context, entities store.EntityStore, changes []core.Change) ([]core.Change, []error, error) {
+	known := make(map[core.EntityID]core.Entity)
+	var kept []core.Change
+	var skipped []error
+	for _, c := range changes {
+		entity, ok := known[c.EntityID]
+		if !ok {
+			var err error
+			if entity, err = getOrCreate(ctx, entities, c.EntityID); err != nil {
+				return nil, skipped, err
+			}
+			known[c.EntityID] = entity
+		}
+		if err := core.ValidateChangeName(entity, c.Name); err != nil {
+			skipped = append(skipped, fmt.Errorf("%w: %s.%s: %w", ErrInvalidPayload, c.EntityID, c.Name, err))
+			continue
+		}
+		kept = append(kept, c)
+	}
+	return kept, skipped, nil
+}
+
+func getOrCreate(ctx context.Context, entities store.EntityStore, id core.EntityID) (core.Entity, error) {
+	entity, err := entities.Get(ctx, id)
+	if !errors.Is(err, store.ErrNotFound) {
+		if err != nil {
+			return core.Entity{}, fmt.Errorf("read entity %s: %w", id, err)
+		}
+		return entity, nil
+	}
+	entity = core.Entity{ID: id}
+	if err := entities.Create(ctx, entity); err != nil && !errors.Is(err, store.ErrAlreadyExists) {
+		return core.Entity{}, fmt.Errorf("create entity %s: %w", id, err)
+	}
+	return entity, nil
 }
 
 func appendThenApply(ctx context.Context, cfg Config, changes []core.Change) error {

@@ -361,6 +361,35 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 			c.Sources = []gemel.Source{testSource(t, c)}
 			c.BrokerURL = ""
 		}},
+		{"source with each and readings", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Each = &gemel.Each{Type: "Device", EntityID: "device_id", Measurements: "measurements"}
+		}},
+		{"each with a bad measurements path", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings = nil
+			c.Sources[0].Each = &gemel.Each{Type: "Device", EntityID: "device_id", Measurements: "a..b"}
+		}},
+		{"each with a bad entity path", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings = nil
+			c.Sources[0].Each = &gemel.Each{Type: "Device", EntityID: ".", Measurements: "measurements"}
+		}},
+		{"each with a bad observedAt path", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings = nil
+			c.Sources[0].Each = &gemel.Each{Type: "Device", EntityID: "device_id", ObservedAt: "a..", Measurements: "measurements"}
+		}},
+		{"each without a type", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Readings = nil
+			c.Sources[0].Each = &gemel.Each{EntityID: "device_id", Measurements: "measurements"}
+		}},
 		{"source with no readings", func(t *testing.T, c *gemel.Config) {
 			t.Helper()
 			c.Sources = []gemel.Source{testSource(t, c)}

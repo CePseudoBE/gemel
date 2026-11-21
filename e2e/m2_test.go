@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -52,6 +53,15 @@ func writeConfig(t *testing.T, brokerURL, weatherAPI string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sparc, err := os.ReadFile(filepath.Join("..", "examples", "sources", "sparc.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The shortest interval Gemel allows, so the gate sees a second, identical poll.
+	if !strings.Contains(string(sparc), "interval: 30s") {
+		t.Fatal("examples/sources/sparc.yaml no longer polls every 30s; update the gate")
+	}
+	sparc = []byte(strings.Replace(string(sparc), "interval: 30s", "interval: 10s", 1))
 	model, err := filepath.Abs(filepath.Join("..", "examples", "building.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -70,8 +80,9 @@ mappings:
 sources:
   - weather.yaml
   - meter.yaml
+  - sparc.yaml
 `, brokerURL, filepath.ToSlash(model), co2Topic, roomURN)
-	for name, content := range map[string][]byte{"weather.yaml": weather, "meter.yaml": meter, "gemel.yaml": []byte(config)} {
+	for name, content := range map[string][]byte{"weather.yaml": weather, "meter.yaml": meter, "sparc.yaml": sparc, "gemel.yaml": []byte(config)} {
 		if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -82,10 +93,13 @@ sources:
 var startedAddr = regexp.MustCompile(`msg="gemel started" addr=(\S+)`)
 
 // runBinary starts Gemel and returns its base URL once it logs the address it listens on.
-func runBinary(t *testing.T, binary, configPath string) string {
+func runBinary(t *testing.T, binary, configPath string, env ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), binary, "-config", configPath)
+	// The relative SQLite path then lands next to the config, so every run starts from an empty database.
+	cmd.Dir = filepath.Dir(configPath)
 	cmd.Env = append(os.Environ(), "METER_TOKEN="+meterToken, "GEMEL_STATUS_TOKEN="+statusToken)
+	cmd.Env = append(cmd.Env, env...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -164,8 +178,26 @@ func TestM2Gate(t *testing.T) {
 		_, _ = w.Write(fixture)
 	}))
 	t.Cleanup(weatherAPI.Close)
+	sparcFixture, err := os.ReadFile(filepath.Join("..", "internal", "ingest", "testdata", "sparc_latest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sparcPolls atomic.Int32
+	sparcAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Header.Get("Authorization") != "":
+			http.Error(w, "the latest observations are public", http.StatusUnauthorized)
+		case r.URL.Path != "/api/v1/observations/latest":
+			http.NotFound(w, r)
+		default:
+			sparcPolls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(sparcFixture)
+		}
+	}))
+	t.Cleanup(sparcAPI.Close)
 	broker, brokerURL := startBroker(t)
-	baseURL := runBinary(t, buildBinary(t), writeConfig(t, brokerURL, weatherAPI.URL))
+	baseURL := runBinary(t, buildBinary(t), writeConfig(t, brokerURL, weatherAPI.URL), "SPARC_URL="+sparcAPI.URL)
 
 	waitFor(t, setupDeadline, "the weather pulled into the site", func() (bool, string) {
 		value, observedAt := propertyValue(t, baseURL, "urn:ngsi-ld:Site:solbosch", "outsideTemperature")
@@ -215,4 +247,71 @@ func TestM2Gate(t *testing.T) {
 		}
 		return stored["weather"] >= 2 && stored["meter"] == 1 && stored["mappings"] == 1 && skipped == 0, body
 	})
+
+	checkSPARC(t, baseURL)
+	waitFor(t, 25*time.Second, "a second SPARC poll stored", func() (bool, string) {
+		code, body := request(t, http.MethodGet, baseURL+"/api/sources", statusToken, "")
+		var reports []struct {
+			Name   string `json:"name"`
+			Stored int    `json:"stored"`
+		}
+		if json.Unmarshal([]byte(body), &reports) != nil {
+			return false, fmt.Sprint(code, " ", body)
+		}
+		for _, r := range reports {
+			if r.Name == "sparc" {
+				return r.Stored == 6, fmt.Sprint(sparcPolls.Load(), " polls, ", body)
+			}
+		}
+		return false, body
+	})
+	checkSPARC(t, baseURL)
+	for _, attr := range []string{"pm25", "temperature"} {
+		var history map[string][]struct {
+			Value any `json:"value"`
+		}
+		url := baseURL + "/ngsi-ld/v1/temporal/entities/urn:ngsi-ld:Device:sparc-001?attrs=" + attr +
+			"&timerel=between&timeAt=2026-11-21T00:00:00Z&endTimeAt=2026-11-22T00:00:00Z"
+		last := getJSON(t, url, &history)
+		if len(history[attr]) != 1 {
+			t.Errorf("%s history after two identical polls = %s, want one point", attr, last)
+		}
+	}
+}
+
+// checkSPARC checks the two sensors of the fixture: one with pm25 and temperature, one with temperature only.
+func checkSPARC(t *testing.T, baseURL string) {
+	t.Helper()
+	type property struct {
+		Value      any    `json:"value"`
+		UnitCode   string `json:"unitCode"`
+		ObservedAt string `json:"observedAt"`
+	}
+	want := map[string]map[string]property{
+		"urn:ngsi-ld:Device:sparc-001": {
+			"pm25":        {Value: 12.4, UnitCode: "µg/m³", ObservedAt: "2026-11-21T10:00:00Z"},
+			"temperature": {Value: 18.2, UnitCode: "°C", ObservedAt: "2026-11-21T10:00:00Z"},
+		},
+		"urn:ngsi-ld:Device:sparc-002": {
+			"temperature": {Value: 17.5, UnitCode: "°C", ObservedAt: "2026-11-21T10:05:00Z"},
+		},
+	}
+	for urn, properties := range want {
+		waitFor(t, setupDeadline, urn+" from SPARC", func() (bool, string) {
+			var entity map[string]json.RawMessage
+			last := getJSON(t, baseURL+"/ngsi-ld/v1/entities/"+urn, &entity)
+			delete(entity, "id")
+			delete(entity, "type")
+			if len(entity) != len(properties) {
+				return false, last
+			}
+			for name, wantProperty := range properties {
+				var got property
+				if json.Unmarshal(entity[name], &got) != nil || got != wantProperty {
+					return false, last
+				}
+			}
+			return true, last
+		})
+	}
 }

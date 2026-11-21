@@ -115,8 +115,13 @@ func (h *pushHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), h.cfg.ApplyTimeout)
 	defer cancel()
-	writes := Config{Store: h.cfg.Store, History: h.cfg.History}
-	switch err := appendThenApply(ctx, writes, changes); {
+	writes := Config{Store: h.cfg.Store, History: h.cfg.History, createEntities: push.Source.Each != nil}
+	changes, skipped, err := write(ctx, writes, changes)
+	for _, err := range skipped {
+		logger.WarnContext(r.Context(), "invalid reading skipped", "err", err)
+	}
+	errs = append(errs, skipped...)
+	switch {
 	case err == nil:
 		push.Status.recordFailure(len(errs), errors.Join(errs...), receivedAt)
 		push.Status.recordStored(len(changes), receivedAt)
