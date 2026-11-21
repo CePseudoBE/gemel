@@ -150,7 +150,7 @@ func (r Reading) value(raw any) (core.Value, error) {
 		if n, ok := raw.(json.Number); ok {
 			f, err := n.Float64()
 			if err != nil {
-				return core.Value{}, fmt.Errorf("%w: %q: %w", ErrInvalidPayload, r.Value, err)
+				return core.Value{}, fmt.Errorf("%w: %q is out of the float range", ErrInvalidPayload, r.Value)
 			}
 			return core.NumberValue(f), nil
 		}

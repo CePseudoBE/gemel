@@ -135,7 +135,7 @@ func (s Source) toIngest() (ingest.Source, error) {
 
 func (s Source) validateInput(topics map[string]bool) error {
 	if s.Push != nil {
-		return ingest.ValidatePushToken(s.Push.Token)
+		return ingest.ValidateToken(s.Push.Token)
 	}
 	if s.Pull != nil {
 		if len(s.Pull.headers()) != len(s.Pull.Headers) {
@@ -203,6 +203,9 @@ type Config struct {
 	Mappings []Mapping
 	// Sources feed several properties from each payload; a topic belongs to one mapping or one source.
 	Sources []Source
+	// StatusToken, when set, serves GET /api/sources to requests with "Authorization: Bearer <StatusToken>";
+	// without it the endpoint does not exist. It is at least 16 characters without spaces and is never logged.
+	StatusToken string
 	// Collectors maps a name, unique among sources and collectors, to custom Go code that brings data in.
 	Collectors map[string]Collector
 	// Logger defaults to slog.Default() when nil.
@@ -221,6 +224,9 @@ type Gemel struct {
 	collectors []ingest.CollectorConfig
 	// push is nil when no source is pushed to.
 	push http.Handler
+	// status is nil when no status token is set.
+	status   http.Handler
+	statuses []*ingest.Status
 }
 
 func (cfg Config) validate(now time.Time) error {
@@ -248,6 +254,11 @@ func (cfg Config) validate(now time.Time) error {
 
 // validateInputs checks that every topic and source name is valid and used once.
 func (cfg Config) validateInputs() error {
+	if cfg.StatusToken != "" {
+		if err := ingest.ValidateToken(cfg.StatusToken); err != nil {
+			return fmt.Errorf("%w: status token: %w", ErrInvalidConfig, err)
+		}
+	}
 	topics := make(map[string]bool, len(cfg.Mappings)+len(cfg.Sources))
 	for _, m := range cfg.Mappings {
 		if err := ingest.ValidateTopic(m.Topic); err != nil {
@@ -265,6 +276,8 @@ func (cfg Config) validateInputs() error {
 			return fmt.Errorf("%w: source name %q must be 1 to %d letters, digits, '.', '_' or '-'", ErrInvalidConfig, s.Name, maxSourceNameLen)
 		case names[s.Name]:
 			return fmt.Errorf("%w: source %q declared twice", ErrInvalidConfig, s.Name)
+		case s.Name == mappingsStatusName && len(cfg.Mappings) > 0:
+			return fmt.Errorf("%w: source name %q is taken by the mappings", ErrInvalidConfig, s.Name)
 		case inputCount(s) != 1:
 			return fmt.Errorf("%w: source %q needs exactly one input", ErrInvalidConfig, s.Name)
 		}
@@ -280,7 +293,7 @@ func (cfg Config) validateInputs() error {
 		switch {
 		case !validSourceName(name):
 			return fmt.Errorf("%w: collector name %q must be 1 to %d letters, digits, '.', '_' or '-'", ErrInvalidConfig, name, maxSourceNameLen)
-		case names[name]:
+		case names[name], name == mappingsStatusName && len(cfg.Mappings) > 0:
 			return fmt.Errorf("%w: collector %q has the name of a source", ErrInvalidConfig, name)
 		case c == nil:
 			return fmt.Errorf("%w: collector %q is nil", ErrInvalidConfig, name)
@@ -336,43 +349,65 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	if err := checkTargetsAgainstStore(ctx, entities, cfg.targets()); err != nil {
 		return nil, errors.Join(err, entities.Close())
 	}
+	g := &Gemel{store: entities, logger: logger}
+	if err := g.wireInputs(cfg, now); err != nil {
+		return nil, errors.Join(err, entities.Close())
+	}
+	return g, nil
+}
+
+// wireInputs builds the collectors, the push and status handlers and their statuses from a validated cfg.
+func (g *Gemel) wireInputs(cfg Config, now func() time.Time) error {
 	mappings := make(map[string]ingest.Mapping, len(cfg.Mappings))
 	for _, m := range cfg.Mappings {
 		mappings[m.Topic] = ingest.Mapping{EntityID: m.EntityID, Property: m.Property, Unit: m.Unit}
 	}
-	g := &Gemel{store: entities, logger: logger}
+	statuses := make(map[string]*ingest.Status, len(cfg.Mappings)+len(cfg.Sources))
+	if len(cfg.Mappings) > 0 {
+		mappingStatus := g.newStatus(mappingsStatusName, "mqtt")
+		for _, m := range cfg.Mappings {
+			statuses[m.Topic] = mappingStatus
+		}
+	}
 	sources := make(map[string]ingest.Source, len(cfg.Sources))
 	pushes := make(map[string]ingest.PushSource)
 	for _, s := range cfg.Sources {
 		source, err := s.toIngest()
 		if err != nil {
-			return nil, errors.Join(fmt.Errorf("%w: source %q: %w", ErrInvalidConfig, s.Name, err), entities.Close())
+			return fmt.Errorf("%w: source %q: %w", ErrInvalidConfig, s.Name, err)
 		}
-		if s.Pull != nil {
+		switch {
+		case s.Pull != nil:
 			g.pulls = append(g.pulls, ingest.PullConfig{
 				Name: s.Name, URL: s.Pull.URL, Headers: s.Pull.headers(), Interval: s.Pull.Interval, Timeout: s.Pull.Timeout,
-				Source: source, Store: entities, History: entities, Now: now, Logger: logger,
+				Source: source, Store: g.store, History: g.store, Now: now, Logger: g.logger, Status: g.newStatus(s.Name, "pull"),
 			})
-			continue
+		case s.Push != nil:
+			pushes[s.Name] = ingest.PushSource{Token: s.Push.Token, Source: source, Status: g.newStatus(s.Name, "push")}
+		default:
+			sources[s.MQTT.Topic] = source
+			statuses[s.MQTT.Topic] = g.newStatus(s.Name, "mqtt")
 		}
-		if s.Push != nil {
-			pushes[s.Name] = ingest.PushSource{Token: s.Push.Token, Source: source}
-			continue
-		}
-		sources[s.MQTT.Topic] = source
 	}
 	if len(pushes) > 0 {
-		push, err := ingest.NewPushHandler(ingest.PushConfig{Sources: pushes, Store: entities, History: entities, Now: now, Logger: logger})
+		push, err := ingest.NewPushHandler(ingest.PushConfig{Sources: pushes, Store: g.store, History: g.store, Now: now, Logger: g.logger})
 		if err != nil {
-			return nil, errors.Join(fmt.Errorf("%w: %w", ErrInvalidConfig, err), entities.Close())
+			return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 		}
 		g.push = push
 	}
 	for name, c := range cfg.Collectors {
 		g.collectors = append(g.collectors, ingest.CollectorConfig{
 			Name: name, Collect: c.Collect,
-			Store: entities, History: entities, Now: now, Logger: logger,
+			Store: g.store, History: g.store, Now: now, Logger: g.logger, Status: g.newStatus(name, "collector"),
 		})
+	}
+	if cfg.StatusToken != "" {
+		status, err := ingest.RequireBearer(cfg.StatusToken, ingest.StatusHandler(g.statuses))
+		if err != nil {
+			return fmt.Errorf("%w: status token: %w", ErrInvalidConfig, err)
+		}
+		g.status = status
 	}
 	if cfg.usesMQTT() {
 		g.mqtt = &ingest.Config{
@@ -380,13 +415,23 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 			ClientID:  clientID(cfg.ClientID),
 			Mappings:  mappings,
 			Sources:   sources,
-			Store:     entities,
-			History:   entities,
+			Statuses:  statuses,
+			Store:     g.store,
+			History:   g.store,
 			Now:       now,
-			Logger:    logger,
+			Logger:    g.logger,
 		}
 	}
-	return g, nil
+	return nil
+}
+
+// mappingsStatusName reports every mapping together, since mappings have no name of their own.
+const mappingsStatusName = "mappings"
+
+func (g *Gemel) newStatus(name, kind string) *ingest.Status {
+	status := ingest.NewStatus(name, kind)
+	g.statuses = append(g.statuses, status)
+	return status
 }
 
 func clientID(configured string) string {
@@ -468,6 +513,9 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	routes.Handle("/ngsi-ld/", api.New(g.store, g.store, g.logger))
 	if g.push != nil {
 		routes.Handle("POST /ingest/{source}", g.push)
+	}
+	if g.status != nil {
+		routes.Handle("GET /api/sources", g.status)
 	}
 	routes.Handle("/", web.Handler())
 	server := &http.Server{

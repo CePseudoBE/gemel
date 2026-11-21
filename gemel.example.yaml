@@ -24,6 +24,11 @@ model: examples/building.yaml
 # entities:
 #   - urn:ngsi-ld:Room:k999
 
+# Optional: serve GET /api/sources (per-source counts and last errors) to requests with
+# "Authorization: Bearer <token>". Without it the endpoint does not exist. Use a random
+# token of at least 16 characters (openssl rand -hex 32); ${NAME} reads it from the environment.
+# statusToken: ${GEMEL_STATUS_TOKEN}
+
 # Optional source files, one per input, resolved from the folder of this config file.
 # A source reads several properties from each JSON payload of one MQTT topic or one HTTP API:
 #   name: weather

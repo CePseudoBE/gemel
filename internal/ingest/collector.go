@@ -35,6 +35,8 @@ type CollectorConfig struct {
 	Logger *slog.Logger
 	// ApplyTimeout bounds the history and store writes of each emit; zero means 5 seconds.
 	ApplyTimeout time.Duration
+	// Status is updated after each emit and crash; nil means not tracked.
+	Status *Status
 }
 
 func (cfg CollectorConfig) validate() error {
@@ -79,6 +81,8 @@ func RunCollector(ctx context.Context, cfg CollectorConfig) error {
 				backoff = firstCollectorBackoff
 			}
 			logger.ErrorContext(ctx, "collector stopped, restarting", "err", err, "after", backoff)
+			// Collector errors are free text from custom code, so the public status gets a fixed message.
+			cfg.Status.recordFailure(0, errors.New("collector stopped and restarts; see the logs"), cfg.Now())
 		}
 		select {
 		case <-ctx.Done():
@@ -107,12 +111,23 @@ func emitChanges(ctx context.Context, cfg CollectorConfig, changes []core.Change
 	for i, change := range changes {
 		observedAt, err := notInFuture(change.Property.ObservedAt, now)
 		if err != nil {
-			return fmt.Errorf("%s.%s: %w", change.EntityID, change.Name, err)
+			err = fmt.Errorf("%s.%s: %w", change.EntityID, change.Name, err)
+			cfg.Status.recordFailure(len(changes), err, now)
+			return err
 		}
 		change.Property.ObservedAt = observedAt
 		checked[i] = change
 	}
 	ctx, cancel := context.WithTimeout(ctx, cfg.ApplyTimeout)
 	defer cancel()
-	return appendThenApply(ctx, Config{Store: cfg.Store, History: cfg.History}, checked)
+	err := appendThenApply(ctx, Config{Store: cfg.Store, History: cfg.History}, checked)
+	switch {
+	case err == nil:
+		cfg.Status.recordStored(len(checked), now)
+	case errors.Is(err, core.ErrInvalidChange), errors.Is(err, store.ErrNotFound):
+		cfg.Status.recordFailure(len(checked), err, now)
+	default:
+		cfg.Status.recordFailure(0, err, now)
+	}
+	return err
 }

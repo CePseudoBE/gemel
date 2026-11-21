@@ -2,9 +2,13 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/CePseudoBE/gemel"
 	"github.com/CePseudoBE/gemel/core"
 )
 
@@ -49,6 +53,29 @@ func TestParseConfig(t *testing.T) {
 		if m.Topic != "sensors/k205/temperature" || m.EntityID != room || m.Property != "temperature" || m.Unit != "CEL" {
 			t.Errorf("Mapping = %+v", m)
 		}
+	}
+}
+
+func TestLoadConfigReadsTheStatusTokenFromTheEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gemel.yaml")
+	if err := os.WriteFile(path, []byte(validYAML+"statusToken: ${GEMEL_STATUS_TOKEN}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(name string) (string, bool) { return "statusstatusstatus", name == "GEMEL_STATUS_TOKEN" }
+	cfg, err := loadConfig(path, time.Now(), lookup)
+	if err != nil {
+		t.Fatalf("loadConfig() error = %v", err)
+	}
+	if cfg.Gemel.StatusToken != "statusstatusstatus" {
+		t.Errorf("StatusToken = %q, want the value from the environment", cfg.Gemel.StatusToken)
+	}
+	if _, err := loadConfig(path, time.Now(), noEnv); !errors.Is(err, gemel.ErrInvalidConfig) || !strings.Contains(err.Error(), "GEMEL_STATUS_TOKEN") {
+		t.Errorf("loadConfig() without the variable = %v, want ErrInvalidConfig naming it", err)
+	}
+	empty := func(string) (string, bool) { return "", true }
+	if _, err := loadConfig(path, time.Now(), empty); !errors.Is(err, gemel.ErrInvalidConfig) {
+		t.Errorf("loadConfig() with an empty variable = %v, want ErrInvalidConfig", err)
 	}
 }
 

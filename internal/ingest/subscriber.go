@@ -46,6 +46,8 @@ type Config struct {
 	Logger  *slog.Logger
 	// ApplyTimeout bounds the history and store writes of each reading; zero means 5 seconds.
 	ApplyTimeout time.Duration
+	// Statuses maps a topic to the status its messages update; a topic without one is not tracked.
+	Statuses map[string]*Status
 	// RedeliveryDelay is the pause before the new session that redelivers a message whose write failed; zero means 5 seconds.
 	// A delay shorter than ApplyTimeout may retry while a slow write still holds the old connection.
 	RedeliveryDelay time.Duration
@@ -140,12 +142,14 @@ func Run(ctx context.Context, cfg Config) error {
 	for topic, parse := range routes {
 		client.AddRoute(topic, func(_ mqtt.Client, message mqtt.Message) {
 			logger := cfg.Logger.With("topic", topic)
+			status := cfg.Statuses[topic]
 			if len(message.Payload()) > maxPayloadBytes {
 				logger.WarnContext(ctx, "payload too large, message skipped", "bytes", len(message.Payload()))
+				status.recordFailure(1, fmt.Errorf("payload of %d bytes is over the %d-byte limit", len(message.Payload()), maxPayloadBytes), cfg.Now())
 				message.Ack()
 				return
 			}
-			if handle(ctx, cfg, logger, message.Payload(), parse) {
+			if handle(ctx, cfg, logger, status, true, message.Payload(), parse) {
 				message.Ack()
 				return
 			}
@@ -223,13 +227,16 @@ func subscribe(ctx context.Context, client mqtt.Client, logger *slog.Logger, rou
 }
 
 // handle reports whether the message is done with: stored, or skipped because it can never be stored.
-func handle(ctx context.Context, cfg Config, logger *slog.Logger, payload []byte, parse parseFunc) bool {
+// retried says whether a failed write comes back (MQTT redelivery) or is lost (the next poll fetches new data).
+func handle(ctx context.Context, cfg Config, logger *slog.Logger, status *Status, retried bool, payload []byte, parse parseFunc) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	changes, errs := parse(payload, cfg.Now())
+	receivedAt := cfg.Now()
+	changes, errs := parse(payload, receivedAt)
 	if len(changes) == 0 {
 		logger.WarnContext(ctx, "invalid payload, message skipped", "err", errors.Join(errs...))
+		status.recordFailure(len(errs), errors.Join(errs...), receivedAt)
 		return true
 	}
 	for _, err := range errs {
@@ -240,14 +247,22 @@ func handle(ctx context.Context, cfg Config, logger *slog.Logger, payload []byte
 	err := appendThenApply(applyCtx, cfg, changes)
 	switch {
 	case err == nil:
+		status.recordFailure(len(errs), errors.Join(errs...), receivedAt)
+		status.recordStored(len(changes), receivedAt)
 		return true
 	case ctx.Err() != nil:
 		return false
 	case errors.Is(err, core.ErrInvalidChange), errors.Is(err, store.ErrNotFound):
 		logger.WarnContext(ctx, "change rejected, message skipped", "err", err)
+		status.recordFailure(len(errs)+len(changes), err, receivedAt)
 		return true
-	default:
+	case retried:
 		logger.ErrorContext(ctx, "store failed, message left for redelivery", "err", err)
+		status.recordFailure(0, err, receivedAt)
+		return false
+	default:
+		logger.ErrorContext(ctx, "store failed, readings lost until the next poll", "err", err)
+		status.recordFailure(len(errs)+len(changes), err, receivedAt)
 		return false
 	}
 }

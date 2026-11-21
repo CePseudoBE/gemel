@@ -3,28 +3,24 @@ package ingest
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"mime"
 	"net/http"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/CePseudoBE/gemel/core"
 	"github.com/CePseudoBE/gemel/store"
 )
 
-// minPushTokenLen keeps push tokens long enough that guessing a random one is not practical.
-const minPushTokenLen = 16
-
 // PushSource is one input that senders POST to, with the bearer token they must present.
 type PushSource struct {
 	Token  string
 	Source Source
+	// Status is updated after each push; nil means not tracked.
+	Status *Status
 }
 
 // PushConfig holds what NewPushHandler needs to store pushed payloads.
@@ -37,14 +33,6 @@ type PushConfig struct {
 	Logger  *slog.Logger
 	// ApplyTimeout bounds the history and store writes of each payload; zero means 5 seconds.
 	ApplyTimeout time.Duration
-}
-
-// ValidatePushToken reports a token that is too short or holds spaces or control characters.
-func ValidatePushToken(token string) error {
-	if len(token) < minPushTokenLen || strings.ContainsFunc(token, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return fmt.Errorf("%w: push token must be at least %d characters without spaces", ErrInvalidConfig, minPushTokenLen)
-	}
-	return nil
 }
 
 func (cfg PushConfig) validate() error {
@@ -63,7 +51,7 @@ func (cfg PushConfig) validate() error {
 		return fmt.Errorf("%w: negative apply timeout", ErrInvalidConfig)
 	}
 	for name, source := range cfg.Sources {
-		if err := errors.Join(ValidatePushToken(source.Token), source.Source.Validate()); err != nil {
+		if err := errors.Join(ValidateToken(source.Token), source.Source.Validate()); err != nil {
 			return fmt.Errorf("push source %q: %w", name, err)
 		}
 	}
@@ -93,31 +81,35 @@ func NewPushHandler(cfg PushConfig) (http.Handler, error) {
 
 func (h *pushHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("source")
-	source, ok := h.authorize(name, r.Header.Get("Authorization"))
+	push, ok := h.authorize(name, r.Header.Get("Authorization"))
 	if !ok {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		refuse(w)
 		return
 	}
 	logger := h.cfg.Logger.With("source", name)
+	receivedAt := h.cfg.Now()
 	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
+		push.Status.recordFailure(1, errors.New("content type is not application/json"), receivedAt)
 		http.Error(w, "content type must be application/json", http.StatusUnsupportedMediaType)
 		return
 	}
 	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPayloadBytes))
 	if err != nil {
 		if maxErr := (*http.MaxBytesError)(nil); errors.As(err, &maxErr) {
+			push.Status.recordFailure(1, fmt.Errorf("body larger than %d bytes", maxPayloadBytes), receivedAt)
 			http.Error(w, fmt.Sprintf("body larger than %d bytes", maxPayloadBytes), http.StatusRequestEntityTooLarge)
 			return
 		}
+		push.Status.recordFailure(1, errors.New("cannot read body"), receivedAt)
 		http.Error(w, "cannot read body", http.StatusBadRequest)
 		return
 	}
-	changes, errs := source.Changes(payload, h.cfg.Now())
+	changes, errs := push.Source.Changes(payload, receivedAt)
 	for _, err := range errs {
 		logger.WarnContext(r.Context(), "invalid reading skipped", "err", err)
 	}
 	if len(changes) == 0 {
+		push.Status.recordFailure(len(errs), errors.Join(errs...), receivedAt)
 		http.Error(w, "no valid reading in the payload", http.StatusBadRequest)
 		return
 	}
@@ -126,24 +118,25 @@ func (h *pushHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writes := Config{Store: h.cfg.Store, History: h.cfg.History}
 	switch err := appendThenApply(ctx, writes, changes); {
 	case err == nil:
+		push.Status.recordFailure(len(errs), errors.Join(errs...), receivedAt)
+		push.Status.recordStored(len(changes), receivedAt)
 		w.WriteHeader(http.StatusAccepted)
 	case errors.Is(err, core.ErrInvalidChange), errors.Is(err, store.ErrNotFound):
 		logger.WarnContext(r.Context(), "change rejected, payload skipped", "err", err)
+		push.Status.recordFailure(len(errs)+len(changes), err, receivedAt)
 		http.Error(w, "the store rejected a reading", http.StatusBadRequest)
 	default:
 		logger.ErrorContext(r.Context(), "store failed, sender asked to retry", "err", err)
+		push.Status.recordFailure(0, err, receivedAt)
 		http.Error(w, "store unavailable, retry later", http.StatusServiceUnavailable)
 	}
 }
 
 // authorize gives an unknown source and a wrong token the same answer, so neither can be probed.
-func (h *pushHandler) authorize(name, header string) (Source, bool) {
-	scheme, token, found := strings.Cut(header, " ")
-	ok := found && strings.EqualFold(scheme, "Bearer")
-	got := sha256.Sum256([]byte(token))
+func (h *pushHandler) authorize(name, header string) (PushSource, bool) {
 	want, known := h.tokens[name]
-	if subtle.ConstantTimeCompare(got[:], want[:]) != 1 || !ok || !known {
-		return Source{}, false
+	if !bearerMatches(header, want) || !known {
+		return PushSource{}, false
 	}
-	return h.cfg.Sources[name].Source, true
+	return h.cfg.Sources[name], true
 }

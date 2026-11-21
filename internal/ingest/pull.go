@@ -45,6 +45,8 @@ type PullConfig struct {
 	Logger *slog.Logger
 	// ApplyTimeout bounds the history and store writes of each response; zero means 5 seconds.
 	ApplyTimeout time.Duration
+	// Status is updated after each poll; nil means not tracked.
+	Status *Status
 }
 
 // ValidatePull reports a pull target that Poll would refuse, wrapping ErrInvalidConfig.
@@ -123,9 +125,10 @@ func Poll(ctx context.Context, cfg PullConfig) error {
 		if payload, err := fetch(ctx, client, cfg); err != nil {
 			if ctx.Err() == nil {
 				logger.WarnContext(ctx, "pull failed, next poll still scheduled", "err", err)
+				cfg.Status.recordFailure(0, err, cfg.Now())
 			}
 		} else {
-			handle(ctx, writes, logger, payload, cfg.Source.Changes)
+			handle(ctx, writes, logger, cfg.Status, false, payload, cfg.Source.Changes)
 		}
 		select {
 		case <-ctx.Done():

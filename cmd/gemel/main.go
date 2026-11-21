@@ -92,6 +92,13 @@ func loadConfig(path string, now time.Time, lookupEnv func(string) (string, bool
 	if err != nil {
 		return config{}, fmt.Errorf("load config %s: %w", path, err)
 	}
+	rawStatusToken := cfg.Gemel.StatusToken
+	if cfg.Gemel.StatusToken, err = expandEnv(rawStatusToken, lookupEnv); err != nil {
+		return config{}, fmt.Errorf("load config %s: status token: %w", path, err)
+	}
+	if rawStatusToken != "" && cfg.Gemel.StatusToken == "" {
+		return config{}, fmt.Errorf("%w: load config %s: status token is set but expands to nothing", gemel.ErrInvalidConfig, path)
+	}
 	for _, sourcePath := range cfg.SourcePaths {
 		source, err := loadSource(besideConfig(path, sourcePath), lookupEnv)
 		if err != nil {

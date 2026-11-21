@@ -15,14 +15,16 @@ import (
 var errInvalidConfigFile = errors.New("invalid config file")
 
 type fileConfig struct {
-	Listen   string          `yaml:"listen"`
-	SQLite   string          `yaml:"sqlite"`
-	Broker   string          `yaml:"broker"`
-	ClientID string          `yaml:"clientID"`
-	Entities []core.EntityID `yaml:"entities"`
-	Model    string          `yaml:"model"`
-	Sources  []string        `yaml:"sources"`
-	Mappings []struct {
+	Listen   string `yaml:"listen"`
+	SQLite   string `yaml:"sqlite"`
+	Broker   string `yaml:"broker"`
+	ClientID string `yaml:"clientID"`
+	// StatusToken may be ${NAME}, expanded from the environment by loadConfig.
+	StatusToken string          `yaml:"statusToken"`
+	Entities    []core.EntityID `yaml:"entities"`
+	Model       string          `yaml:"model"`
+	Sources     []string        `yaml:"sources"`
+	Mappings    []struct {
 		Topic    string        `yaml:"topic"`
 		Entity   core.EntityID `yaml:"entity"`
 		Property string        `yaml:"property"`
@@ -66,11 +68,12 @@ func parseConfig(r io.Reader) (config, error) {
 		ModelPath:   file.Model,
 		SourcePaths: file.Sources,
 		Gemel: gemel.Config{
-			SQLitePath: file.SQLite,
-			BrokerURL:  file.Broker,
-			ClientID:   file.ClientID,
-			Entities:   file.Entities,
-			Mappings:   mappings,
+			SQLitePath:  file.SQLite,
+			BrokerURL:   file.Broker,
+			ClientID:    file.ClientID,
+			StatusToken: file.StatusToken,
+			Entities:    file.Entities,
+			Mappings:    mappings,
 		},
 	}, nil
 }

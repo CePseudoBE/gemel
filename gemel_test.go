@@ -336,6 +336,15 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 			c.Sources = []gemel.Source{testSource(t, c)}
 			c.Collectors = map[string]gemel.Collector{"weather": collectorFunc(nil)}
 		}},
+		{"source named like the mappings", func(t *testing.T, c *gemel.Config) {
+			t.Helper()
+			c.Sources = []gemel.Source{testSource(t, c)}
+			c.Sources[0].Name = "mappings"
+		}},
+		{"collector named like the mappings", func(_ *testing.T, c *gemel.Config) {
+			c.Collectors = map[string]gemel.Collector{"mappings": collectorFunc(nil)}
+		}},
+		{"status token too short", func(_ *testing.T, c *gemel.Config) { c.StatusToken = "short" }},
 		{"push source without a token", func(t *testing.T, c *gemel.Config) {
 			t.Helper()
 			c.Sources = []gemel.Source{testPushSource(t, c)}
@@ -478,6 +487,102 @@ func TestServeRunsCollectors(t *testing.T) {
 
 	cancel()
 	requireServeReturnsNil(t, done)
+}
+
+func TestServeReportsSourceStatus(t *testing.T) {
+	srv, brokerURL := startBroker(t)
+	cfg := validConfig(t, brokerURL)
+	cfg.Sources = []gemel.Source{testPushSource(t, &cfg)}
+	cfg.StatusToken = testStatusToken
+	g := newGemel(t, cfg)
+	addr, cancel, done := serveInBackground(t, g)
+
+	poll(t, "a subscriber on "+testTopic, func() bool { return len(srv.Topics.Subscribers(testTopic).Subscriptions) > 0 })
+	if err := srv.Publish(testTopic, []byte(`{"value": 21.5}`), false, 1); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	type report struct {
+		Name   string `json:"name"`
+		Kind   string `json:"kind"`
+		Stored int    `json:"stored"`
+	}
+	var body string
+	var reports []report
+	poll(t, "the mappings status to count the reading", func() bool {
+		var code int
+		code, body = getStatus(t, "http://"+addr+"/api/sources", testStatusToken)
+		reports = nil
+		if code != http.StatusOK {
+			return false
+		}
+		return json.Unmarshal([]byte(body), &reports) == nil && len(reports) == 2 && reports[0].Stored == 1
+	})
+	if reports[0] != (report{Name: "mappings", Kind: "mqtt", Stored: 1}) || reports[1] != (report{Name: "weather", Kind: "push"}) {
+		t.Errorf("reports = %+v, want the mappings then the weather source", reports)
+	}
+	if strings.Contains(body, cfg.Sources[0].Push.Token) {
+		t.Errorf("status = %s holds the push token", body)
+	}
+
+	cancel()
+	requireServeReturnsNil(t, done)
+}
+
+const testStatusToken = "statusstatusstatus"
+
+func getStatus(t *testing.T, url, token string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(body)
+}
+
+func TestServeSourceStatusAccess(t *testing.T) {
+	tests := []struct {
+		name        string
+		statusToken string
+		sentToken   string
+		want        int
+	}{
+		{name: "no status token configured", sentToken: testStatusToken, want: http.StatusNotFound},
+		{name: "no token sent", statusToken: testStatusToken, want: http.StatusUnauthorized},
+		{name: "wrong token sent", statusToken: testStatusToken, sentToken: testStatusToken + "x", want: http.StatusUnauthorized},
+		{name: "right token sent", statusToken: testStatusToken, sentToken: testStatusToken, want: http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, brokerURL := startBroker(t)
+			cfg := validConfig(t, brokerURL)
+			cfg.StatusToken = tt.statusToken
+			g := newGemel(t, cfg)
+			addr, cancel, done := serveInBackground(t, g)
+
+			code, body := getStatus(t, "http://"+addr+"/api/sources", tt.sentToken)
+			if code != tt.want {
+				t.Errorf("status = %d, want %d; body %q", code, tt.want, body)
+			}
+			if tt.want == http.StatusUnauthorized && strings.TrimSpace(body) != "unauthorized" {
+				t.Errorf("body = %q, want the same answer as a refused push", body)
+			}
+
+			cancel()
+			requireServeReturnsNil(t, done)
+		})
+	}
 }
 
 func testPushSource(t *testing.T, c *gemel.Config) gemel.Source {
