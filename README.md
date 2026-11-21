@@ -105,6 +105,11 @@ curl http://127.0.0.1:8080/ngsi-ld/v1/entities/urn:ngsi-ld:Site:solbosch
 curl http://127.0.0.1:8080/ngsi-ld/v1/entities/urn:ngsi-ld:Building:k
 ```
 
+`examples/sources/sparc.yaml` reads the latest observations of every public SPARC sensor, one
+`Device` entity per sensor, created on its first reading, with one property per measurement. It
+polls `${SPARC_URL}` every 30 seconds without authentication; add it under `sources:` and set
+`SPARC_URL` to the SPARC API base URL before starting Gemel.
+
 `GET /api/sources` shows what each source stored and skipped, and its last error:
 
 ```sh

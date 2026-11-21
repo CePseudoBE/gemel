@@ -50,6 +50,7 @@ model: examples/building.yaml
 # Gemel behind a TLS reverse proxy: Gemel itself serves plain HTTP.
 # sources:
 #   - examples/sources/weather.yaml
+#   - examples/sources/sparc.yaml    # needs SPARC_URL
 
 # Each mapping feeds the readings of one MQTT topic into one entity property.
 # Payload: {"value": 21.5} or {"value": 21.5, "observedAt": "2026-01-01T10:00:00Z"}.
