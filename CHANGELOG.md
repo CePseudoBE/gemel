@@ -4,6 +4,34 @@ All notable changes to Gemel are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-11-21
+
+Milestone M2: ingestion.
+
+### Added
+
+- Source files (`sources:` in the config, `gemel.Config.Sources` in the library). A source reads
+  several properties from each JSON payload through dotted paths (`current.temperature_2m`,
+  `items.0.value`), as numbers, text or booleans, with `observedAt` from an RFC 3339 string or
+  Unix seconds. Examples in `examples/sources/`.
+- Three inputs for a source: an MQTT topic, an HTTP JSON API polled every 10 seconds to 24
+  hours, or payloads pushed to `POST /ingest/{name}` with a bearer token.
+- `${NAME}` in pull URLs, pull headers, push tokens and `statusToken` is read from the
+  environment at startup; a missing variable fails startup and values are never logged.
+- Custom Go collectors (`gemel.Collector`, `gemel.Config.Collectors`), restarted with a growing
+  pause when they fail or panic. Example in `examples/collector`.
+- At-least-once MQTT delivery: a persistent session under `clientID` (default
+  `gemel-<hostname>`) and manual acks, so a reading whose write fails is redelivered.
+- `GET /api/sources`: what each source and collector stored and skipped, and its last error.
+  Served only when `statusToken` is set, to requests that present it.
+- `core.ValidateProperty`.
+
+### Changed
+
+- The broker URL is needed only when a mapping or a source reads MQTT.
+- MQTT topics with `+` or `#` wildcards are rejected at startup, for mappings too.
+- Pull sources follow at most 3 redirects, only on the same host and never from https to http.
+
 ## [0.2.0] - 2026-11-18
 
 Milestone M1: the core model.

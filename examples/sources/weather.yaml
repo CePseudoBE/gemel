@@ -1,0 +1,18 @@
+# Outside weather at the Solbosch campus from Open-Meteo, a free API that needs no key.
+# timeformat=unixtime makes current.time Unix seconds, which Gemel reads as observedAt.
+name: weather
+pull:
+  url: https://api.open-meteo.com/v1/forecast?latitude=50.81&longitude=4.38&current=temperature_2m,wind_speed_10m&timeformat=unixtime
+  interval: 15m
+readings:
+  - entity: urn:ngsi-ld:Site:solbosch
+    property: outsideTemperature
+    # UN/CEFACT unit codes: CEL is degrees Celsius, KMH is kilometres per hour.
+    unit: CEL
+    value: current.temperature_2m
+    observedAt: current.time
+  - entity: urn:ngsi-ld:Site:solbosch
+    property: windSpeed
+    unit: KMH
+    value: current.wind_speed_10m
+    observedAt: current.time

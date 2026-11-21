@@ -78,6 +78,42 @@ curl "http://127.0.0.1:8080/ngsi-ld/v1/temporal/entities/urn:ngsi-ld:Room:k205?a
 The `temperature` attribute holds one bucket from 10:00 to 11:00 with `avg` 21, `min` 20 and
 `max` 22.
 
+Sources read several properties from each JSON payload, from MQTT, from an HTTP API Gemel
+polls, or from payloads pushed to Gemel. Stop Gemel with Ctrl+C, add the two example sources to
+the config, and start it again with a push token and a status token:
+
+```sh
+cat >> gemel.yaml <<'END'
+sources:
+  - examples/sources/weather.yaml
+  - examples/sources/meter.yaml
+statusToken: ${GEMEL_STATUS_TOKEN}
+END
+export METER_TOKEN=$(openssl rand -hex 32) GEMEL_STATUS_TOKEN=$(openssl rand -hex 32)
+./gemel -config gemel.yaml
+```
+
+The weather source polls [Open-Meteo](https://open-meteo.com/) at startup and then every 15
+minutes, so the site soon has an outside temperature and wind speed. The meter source takes
+pushed readings; in the third terminal, export the same `METER_TOKEN` and push one:
+
+```sh
+curl -X POST http://127.0.0.1:8080/ingest/meter \
+  -H "Authorization: Bearer $METER_TOKEN" -H "Content-Type: application/json" \
+  -d '{"power": {"kw": 42.5, "at": "2026-01-01T10:00:00Z"}}'
+curl http://127.0.0.1:8080/ngsi-ld/v1/entities/urn:ngsi-ld:Site:solbosch
+curl http://127.0.0.1:8080/ngsi-ld/v1/entities/urn:ngsi-ld:Building:k
+```
+
+`GET /api/sources` shows what each source stored and skipped, and its last error:
+
+```sh
+curl -H "Authorization: Bearer $GEMEL_STATUS_TOKEN" http://127.0.0.1:8080/api/sources
+```
+
+Gemel serves plain HTTP: put it behind a TLS reverse proxy before tokens cross a network.
+Custom Go collectors are shown in `examples/collector`.
+
 Press Ctrl+C in the Gemel terminal to stop it.
 
 ## Roadmap

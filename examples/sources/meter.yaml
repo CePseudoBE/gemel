@@ -1,0 +1,14 @@
+# Building K's electricity meter pushes its readings:
+#   curl -X POST http://127.0.0.1:8080/ingest/meter \
+#     -H "Authorization: Bearer $METER_TOKEN" -H "Content-Type: application/json" \
+#     -d '{"power": {"kw": 42.5, "at": "2026-11-21T10:00:00Z"}}'
+name: meter
+push:
+  token: ${METER_TOKEN}
+readings:
+  - entity: urn:ngsi-ld:Building:k
+    property: power
+    # KWT is kilowatts.
+    unit: KWT
+    value: power.kw
+    observedAt: power.at
