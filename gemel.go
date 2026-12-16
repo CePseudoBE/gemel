@@ -14,10 +14,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CePseudoBE/gemel/bus"
 	"github.com/CePseudoBE/gemel/core"
 	"github.com/CePseudoBE/gemel/internal/api"
 	"github.com/CePseudoBE/gemel/internal/auth"
+	busmemory "github.com/CePseudoBE/gemel/internal/bus/memory"
 	"github.com/CePseudoBE/gemel/internal/ingest"
+	"github.com/CePseudoBE/gemel/internal/process"
 	"github.com/CePseudoBE/gemel/internal/store/postgres"
 	"github.com/CePseudoBE/gemel/internal/store/sqlite"
 	"github.com/CePseudoBE/gemel/internal/web"
@@ -297,6 +300,10 @@ type Config struct {
 	Auth *Auth
 	// Collectors maps a name, unique among sources and collectors, to custom Go code that brings data in.
 	Collectors map[string]Collector
+	// Harvesters maps a name to custom Go code that derives new values from stored changes.
+	Harvesters map[string]Harvester
+	// Alerts derive true or false properties from limits.
+	Alerts []Alert
 	// Logger defaults to slog.Default() when nil.
 	Logger *slog.Logger
 	// Now is the clock that receives readings and checks the model; nil means time.Now.
@@ -305,18 +312,21 @@ type Config struct {
 
 type closableStore interface {
 	store.EntityStore
+	store.EntityLister
 	store.HistoryStore
 	Close() error
 }
 
 // Gemel is a configured runtime, ready to Serve.
 type Gemel struct {
-	store  closableStore
+	store  publishingStore
+	events bus.EventBus
 	logger *slog.Logger
 	// mqtt is nil when no mapping or source reads MQTT.
 	mqtt       *ingest.Config
 	pulls      []ingest.PullConfig
 	collectors []ingest.CollectorConfig
+	harvesters []process.Config
 	// push is nil when no source is pushed to.
 	push http.Handler
 	// status is nil when neither a status token nor auth is set.
@@ -352,7 +362,10 @@ func (cfg Config) validate(now time.Time) error {
 	if err := cfg.validateInputs(); err != nil {
 		return err
 	}
-	return cfg.validateTargets()
+	if err := cfg.validateTargets(); err != nil {
+		return err
+	}
+	return cfg.validateHarvesters()
 }
 
 // validateInputs checks that every topic and source name is valid and used once.
@@ -455,10 +468,12 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	if err != nil {
 		return nil, err
 	}
-	entities, err := openStore(ctx, cfg)
+	opened, err := openStore(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
+	events := busmemory.New()
+	entities := publishingStore{closableStore: opened, events: events, logger: logger}
 	if err := createModel(ctx, entities, cfg.Model, logger); err != nil {
 		return nil, errors.Join(err, entities.Close())
 	}
@@ -468,10 +483,11 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 			return nil, errors.Join(fmt.Errorf("create entity %s: %w", id, err), entities.Close())
 		}
 	}
-	if err := checkTargetsAgainstStore(ctx, entities, cfg.targets()); err != nil {
+	if err := errors.Join(checkTargetsAgainstStore(ctx, entities, cfg.targets()), checkAlertsAgainstStore(ctx, entities, cfg.Alerts)); err != nil {
 		return nil, errors.Join(err, entities.Close())
 	}
-	g := &Gemel{store: entities, logger: logger, auth: access}
+	g := &Gemel{store: entities, events: events, logger: logger, auth: access}
+	g.wireHarvesters(cfg, now)
 	if err := errors.Join(g.wireInputs(cfg, now), g.wireAccess(cfg.StatusToken)); err != nil {
 		return nil, errors.Join(err, entities.Close())
 	}
@@ -516,6 +532,21 @@ func forAdmins(a *auth.Auth, next, withToken http.Handler) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 		}
 	})
+}
+
+func (g *Gemel) wireHarvesters(cfg Config, now func() time.Time) {
+	harvests := make(map[string]process.HarvestFunc, len(cfg.Harvesters)+1)
+	for name, h := range cfg.Harvesters {
+		harvests[name] = h.Harvest
+	}
+	if len(cfg.Alerts) > 0 {
+		harvests[alertsName] = checkAlerts(cfg.Alerts)
+	}
+	for name, harvest := range harvests {
+		g.harvesters = append(g.harvesters, process.Config{
+			Name: name, Harvest: harvest, Events: g.events, Store: g.store.closableStore, History: g.store, Now: now, Logger: g.logger,
+		})
+	}
 }
 
 // wireInputs builds the collectors, the push handler and their statuses from a validated cfg.
@@ -683,7 +714,7 @@ func (g *Gemel) routes() http.Handler {
 	return routes
 }
 
-// Serve runs the HTTP API and push ingest on l, the MQTT ingest, every pull source and every collector until ctx is cancelled or one of them fails.
+// Serve runs the HTTP API and push ingest on l, the MQTT ingest, every pull source, collector and harvester until ctx is cancelled or one of them fails.
 func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -698,20 +729,27 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 		IdleTimeout:       idleTimeout,
 		ErrorLog:          slog.NewLogLogger(g.logger.Handler(), slog.LevelError),
 	}
-	var collectors []func(context.Context) error
+	var workers []func() error
+	for _, harvester := range g.harvesters {
+		run, err := process.Subscribe(ctx, harvester)
+		if err != nil {
+			return errors.Join(err, l.Close())
+		}
+		workers = append(workers, run)
+	}
 	if g.mqtt != nil {
-		collectors = append(collectors, func(ctx context.Context) error { return ingest.Run(ctx, *g.mqtt) })
+		workers = append(workers, func() error { return ingest.Run(ctx, *g.mqtt) })
 	}
 	for _, pull := range g.pulls {
-		collectors = append(collectors, func(ctx context.Context) error { return ingest.Poll(ctx, pull) })
+		workers = append(workers, func() error { return ingest.Poll(ctx, pull) })
 	}
 	for _, collector := range g.collectors {
-		collectors = append(collectors, func(ctx context.Context) error { return ingest.RunCollector(ctx, collector) })
+		workers = append(workers, func() error { return ingest.RunCollector(ctx, collector) })
 	}
-	ingestDone := make(chan error, len(collectors))
-	for _, collect := range collectors {
+	workersDone := make(chan error, len(workers))
+	for _, work := range workers {
 		go func() {
-			ingestDone <- collect(ctx)
+			workersDone <- work()
 			cancel()
 		}()
 	}
@@ -735,8 +773,8 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 		httpErr = nil
 	}
 	errs := []error{httpErr, shutdownErr}
-	for range collectors {
-		errs = append(errs, <-ingestDone)
+	for range workers {
+		errs = append(errs, <-workersDone)
 	}
 	return errors.Join(errs...)
 }

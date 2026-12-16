@@ -102,6 +102,20 @@ func TestLoadConfigReadsThePostgresURLFromTheEnvironment(t *testing.T) {
 	}
 }
 
+func TestParseConfigReadsAlerts(t *testing.T) {
+	cfg, err := parseConfig(strings.NewReader(validYAML + "alerts:\n  - {name: stuffy, property: co2, type: Room, above: 1000, below: 0}\n"))
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if len(cfg.Gemel.Alerts) != 1 {
+		t.Fatalf("Alerts = %v, want one", cfg.Gemel.Alerts)
+	}
+	a := cfg.Gemel.Alerts[0]
+	if a.Name != "stuffy" || a.Property != "co2" || a.Type != "Room" || a.Above == nil || *a.Above != 1000 || a.Below == nil || *a.Below != 0 {
+		t.Errorf("Alert = %+v", a)
+	}
+}
+
 func TestParseConfigRejects(t *testing.T) {
 	tests := []struct {
 		name    string

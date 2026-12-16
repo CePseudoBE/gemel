@@ -92,3 +92,12 @@ mappings:
     property: temperature
     # UN/CEFACT unit code: CEL is degrees Celsius.
     unit: CEL
+
+# Optional alerts: "name" becomes true while the property is above or below a limit, false otherwise.
+# Each entity of the type gets one as soon as it receives that property; without a type, every entity does.
+# Only readings raise alerts, not values written by harvesters.
+# alerts:
+#   - name: co2Alert
+#     property: co2
+#     type: Room
+#     above: 1000

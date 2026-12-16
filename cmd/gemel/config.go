@@ -35,6 +35,13 @@ type fileConfig struct {
 		Property string        `yaml:"property"`
 		Unit     string        `yaml:"unit"`
 	} `yaml:"mappings"`
+	Alerts []struct {
+		Name     string   `yaml:"name"`
+		Property string   `yaml:"property"`
+		Type     string   `yaml:"type"`
+		Above    *float64 `yaml:"above"`
+		Below    *float64 `yaml:"below"`
+	} `yaml:"alerts"`
 }
 
 type config struct {
@@ -98,6 +105,10 @@ func parseConfig(r io.Reader) (config, error) {
 	for _, m := range file.Mappings {
 		mappings = append(mappings, gemel.Mapping{Topic: m.Topic, EntityID: m.Entity, Property: m.Property, Unit: m.Unit})
 	}
+	alerts := make([]gemel.Alert, 0, len(file.Alerts))
+	for _, a := range file.Alerts {
+		alerts = append(alerts, gemel.Alert(a))
+	}
 	return config{
 		Listen:      file.Listen,
 		ModelPath:   file.Model,
@@ -111,6 +122,7 @@ func parseConfig(r io.Reader) (config, error) {
 			Auth:        auth,
 			Entities:    file.Entities,
 			Mappings:    mappings,
+			Alerts:      alerts,
 		},
 	}, nil
 }
