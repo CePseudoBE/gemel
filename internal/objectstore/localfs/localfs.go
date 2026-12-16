@@ -1,0 +1,155 @@
+// Package localfs is an ObjectStore that keeps files in one folder and serves its own signed URLs.
+package localfs
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/CePseudoBE/gemel/objectstore"
+)
+
+const secretLen = 32
+
+// Store is an ObjectStore backed by a folder, and the HTTP handler behind its URLs; it is safe for concurrent use.
+type Store struct {
+	root    *os.Root
+	baseURL string
+	secret  []byte
+	now     func() time.Time
+}
+
+// Open uses dir, created if missing; the store must be served under the path of baseURL, with that path stripped.
+// URLs signed before a restart stop working, since the signing key lives in memory.
+func Open(dir, baseURL string, now func() time.Time) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("open object folder: %w", err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open object folder: %w", err)
+	}
+	secret := make([]byte, secretLen)
+	// crypto/rand.Read never returns an error.
+	_, _ = rand.Read(secret)
+	return &Store{root: root, baseURL: strings.TrimSuffix(baseURL, "/"), secret: secret, now: now}, nil
+}
+
+// Close releases the folder.
+func (s *Store) Close() error {
+	return s.root.Close()
+}
+
+// fileName maps a key to one flat, case-safe name, so that "a" and "a/b", or "a" and "A", can both exist on every system.
+func fileName(key string) string {
+	var name strings.Builder
+	for _, r := range key {
+		switch {
+		case r == '/':
+			name.WriteByte('+')
+		case r >= 'A' && r <= 'Z':
+			name.WriteByte('!')
+			name.WriteRune(r - 'A' + 'a')
+		default:
+			name.WriteRune(r)
+		}
+	}
+	// Windows drops a final dot and reserves names such as "con.glb", so no name starts or ends like its key.
+	return "=" + name.String() + "="
+}
+
+// Put writes r to a temporary file, then renames it over key.
+func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
+	if err := objectstore.ValidateKey(key); err != nil {
+		return err
+	}
+	temporary := ".tmp-" + rand.Text()
+	if err := s.write(ctx, temporary, r); err != nil {
+		return errors.Join(fmt.Errorf("put %s: %w", key, err), s.root.Remove(temporary))
+	}
+	if err := s.root.Rename(temporary, fileName(key)); err != nil {
+		return errors.Join(fmt.Errorf("put %s: %w", key, err), s.root.Remove(temporary))
+	}
+	return nil
+}
+
+func (s *Store) write(ctx context.Context, name string, r io.Reader) (err error) {
+	file, err := s.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+	if _, err := io.Copy(file, r); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return file.Sync()
+}
+
+// SignedURL returns a URL under the base URL, valid for ttl.
+func (s *Store) SignedURL(_ context.Context, key string, ttl time.Duration) (string, error) {
+	if err := errors.Join(objectstore.ValidateKey(key), objectstore.ValidateTTL(ttl)); err != nil {
+		return "", err
+	}
+	expires := strconv.FormatInt(s.now().Add(ttl).Unix(), 10)
+	query := url.Values{"expires": {expires}, "signature": {hex.EncodeToString(s.sign(key, expires))}}
+	return s.baseURL + "/" + key + "?" + query.Encode(), nil
+}
+
+func (s *Store) sign(key, expires string) []byte {
+	mac := hmac.New(sha256.New, s.secret)
+	mac.Write([]byte(key + "\n" + expires))
+	return mac.Sum(nil)
+}
+
+// ServeHTTP serves the file of a URL made by SignedURL.
+func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	key := strings.TrimPrefix(r.URL.Path, "/")
+	if !s.authorized(key, r.URL.Query()) {
+		http.Error(w, "invalid or expired link", http.StatusForbidden)
+		return
+	}
+	file, err := s.root.Open(fileName(key))
+	if err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	// A stored HTML or SVG file must never run as a page of this site.
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	http.ServeContent(w, r, "", info.ModTime(), file)
+}
+
+func (s *Store) authorized(key string, query url.Values) bool {
+	signature, err := hex.DecodeString(query.Get("signature"))
+	if err != nil || objectstore.ValidateKey(key) != nil || !hmac.Equal(signature, s.sign(key, query.Get("expires"))) {
+		return false
+	}
+	expires, err := strconv.ParseInt(query.Get("expires"), 10, 64)
+	return err == nil && s.now().Unix() < expires
+}
