@@ -13,18 +13,20 @@ import (
 
 // Store is an EntityStore and a HistoryStore kept in maps; it is safe for concurrent use.
 type Store struct {
-	mu       sync.RWMutex
-	entities map[core.EntityID]core.Entity
-	history  map[seriesKey][]store.Point
-	hourly   map[seriesKey]map[int64]core.HourlyBucket
+	mu            sync.RWMutex
+	entities      map[core.EntityID]core.Entity
+	history       map[seriesKey][]store.Point
+	hourly        map[seriesKey]map[int64]core.HourlyBucket
+	subscriptions map[core.EntityID]core.Subscription
 }
 
 // New returns an empty Store.
 func New() *Store {
 	return &Store{
-		entities: make(map[core.EntityID]core.Entity),
-		history:  make(map[seriesKey][]store.Point),
-		hourly:   make(map[seriesKey]map[int64]core.HourlyBucket),
+		entities:      make(map[core.EntityID]core.Entity),
+		history:       make(map[seriesKey][]store.Point),
+		hourly:        make(map[seriesKey]map[int64]core.HourlyBucket),
+		subscriptions: make(map[core.EntityID]core.Subscription),
 	}
 }
 

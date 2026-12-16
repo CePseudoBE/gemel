@@ -156,11 +156,15 @@ func TestEveryRouteIsProtectedOrPublic(t *testing.T) {
 		"GET /ngsi-ld/v1/entities/{id}":          "/ngsi-ld/v1/entities/" + room1URN,
 		"GET /ngsi-ld/v1/temporal/entities/{id}": "/ngsi-ld/v1/temporal/entities/" + room1URN,
 		"GET /api/stream":                        "/api/stream",
+		"POST /ngsi-ld/v1/subscriptions":         "/ngsi-ld/v1/subscriptions",
+		"GET /ngsi-ld/v1/subscriptions":          "/ngsi-ld/v1/subscriptions",
+		"GET /ngsi-ld/v1/subscriptions/{id}":     "/ngsi-ld/v1/subscriptions/urn:ngsi-ld:Subscription:1",
+		"DELETE /ngsi-ld/v1/subscriptions/{id}":  "/ngsi-ld/v1/subscriptions/urn:ngsi-ld:Subscription:1",
 		"POST /ingest/{source}":                  "/ingest/weather",
 		"GET /api/sources":                       "/api/sources",
 	}
 	public := []string{
-		"GET /{$}", "GET /app.js", "GET /healthz", "GET /readyz",
+		"GET /{$}", "GET /app.js", "GET /chart.js", "GET /app.css", "GET /icon.svg", "GET /healthz", "GET /readyz",
 		"GET /login", "POST /login", "POST /logout", "GET /login/oidc", "GET /login/oidc/callback",
 	}
 	// These only forward to the routes above.

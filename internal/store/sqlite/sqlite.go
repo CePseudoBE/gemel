@@ -57,6 +57,10 @@ CREATE TABLE IF NOT EXISTS relationships (
 	to_id   TEXT NOT NULL,
 	PRIMARY KEY (from_id, name)
 );
+CREATE TABLE IF NOT EXISTS subscriptions (
+	id   TEXT PRIMARY KEY,
+	body TEXT NOT NULL
+);
 `
 
 // Store is an EntityStore and HistoryStore backed by a SQLite database; it is safe for concurrent use.

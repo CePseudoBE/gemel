@@ -21,6 +21,10 @@ func TestHistoryStore(t *testing.T) {
 	})
 }
 
+func TestSubscriptionStore(t *testing.T) {
+	storetest.RunSubscriptionStore(t, func(*testing.T) store.SubscriptionStore { return memory.New() })
+}
+
 func TestEntityLister(t *testing.T) {
 	storetest.RunEntityLister(t, func(*testing.T) storetest.ListingStore { return memory.New() })
 }

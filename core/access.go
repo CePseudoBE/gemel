@@ -60,6 +60,12 @@ func CanRead(grants []Grant, id EntityID, parentOf func(EntityID) (EntityID, boo
 	return false, nil
 }
 
+// CanSubscribe reports whether one of grants is an admin role over every entity, since a webhook sends data out and
+// makes the server call an address of the subscriber's choice.
+func CanSubscribe(grants []Grant) bool {
+	return CanReadSources(grants)
+}
+
 // CanReadSources reports whether one of grants is an admin role over every entity, which the source status needs.
 func CanReadSources(grants []Grant) bool {
 	return slices.Contains(grants, Grant{Role: RoleAdmin})

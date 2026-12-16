@@ -62,6 +62,8 @@ type Config struct {
 	// GrantsOf is nil when the API is open to everyone.
 	GrantsOf GrantsFunc
 	Events   bus.EventBus
+	// Subscriptions are only for admins of the whole twin, so they need GrantsOf.
+	Subscriptions Subscriptions
 	// Stop ends the open streams, which would otherwise hold up a shutdown.
 	Stop   <-chan struct{}
 	Logger *slog.Logger
@@ -89,6 +91,10 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /ngsi-ld/v1/entities", h.queryEntities)
 	mux.HandleFunc("GET /ngsi-ld/v1/entities/{id}", h.forEntity(h.getEntity))
 	mux.HandleFunc("GET /ngsi-ld/v1/temporal/entities/{id}", h.forEntity(h.getTemporalEntity))
+	mux.HandleFunc("POST /ngsi-ld/v1/subscriptions", h.forSubscribers(h.createSubscription))
+	mux.HandleFunc("GET /ngsi-ld/v1/subscriptions", h.forSubscribers(h.listSubscriptions))
+	mux.HandleFunc("GET /ngsi-ld/v1/subscriptions/{id}", h.forSubscribers(h.getSubscription))
+	mux.HandleFunc("DELETE /ngsi-ld/v1/subscriptions/{id}", h.forSubscribers(h.deleteSubscription))
 	mux.HandleFunc("GET /api/stream", h.stream)
 	mux.HandleFunc("/ngsi-ld/", h.notImplemented)
 	return mux

@@ -177,6 +177,13 @@ func TestOpenErrorHidesPassword(t *testing.T) {
 	}
 }
 
+func TestSubscriptionStore(t *testing.T) {
+	storetest.RunSubscriptionStore(t, func(t *testing.T) store.SubscriptionStore {
+		t.Helper()
+		return mustOpen(t, newURL(t))
+	})
+}
+
 func TestEntityLister(t *testing.T) {
 	storetest.RunEntityLister(t, func(t *testing.T) storetest.ListingStore {
 		t.Helper()

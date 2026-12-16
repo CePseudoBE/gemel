@@ -39,6 +39,11 @@ func isNotURNChar(r rune) bool {
 	return !isAlphaNum && !strings.ContainsRune("-._~!$&'()*+,;=:@/", r)
 }
 
+func isEntityType(s string) bool {
+	id, err := ParseEntityID(entityIDPrefix + s + ":x")
+	return err == nil && id.typ == s
+}
+
 // Type returns the entity type encoded in the ID.
 func (id EntityID) Type() string {
 	return id.typ

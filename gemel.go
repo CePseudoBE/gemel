@@ -314,6 +314,7 @@ type closableStore interface {
 	store.EntityStore
 	store.EntityLister
 	store.HistoryStore
+	store.SubscriptionStore
 	Close() error
 }
 
@@ -692,7 +693,7 @@ func warnIfChanged(ctx context.Context, entities store.EntityStore, model core.E
 	return nil
 }
 
-func (g *Gemel) routes(stop <-chan struct{}) http.Handler {
+func (g *Gemel) routes(stop <-chan struct{}, webhooks *process.Webhooks) http.Handler {
 	routes := http.NewServeMux()
 	var grantsOf api.GrantsFunc
 	if g.auth != nil {
@@ -705,7 +706,7 @@ func (g *Gemel) routes(stop <-chan struct{}) http.Handler {
 		routes.Handle("/logout", g.login)
 	}
 	handler := api.New(api.Config{
-		Entities: g.store, History: g.store, GrantsOf: grantsOf, Events: g.events,
+		Entities: g.store, History: g.store, GrantsOf: grantsOf, Events: g.events, Subscriptions: webhooks,
 		Stop: stop, Logger: g.logger,
 	})
 	routes.Handle("/ngsi-ld/", handler)
@@ -722,6 +723,23 @@ func (g *Gemel) routes(stop <-chan struct{}) http.Handler {
 	return routes
 }
 
+// startWebhooks returns nil without auth, since nobody could then delete a subscription that sends data out.
+func (g *Gemel) startWebhooks(ctx context.Context) (*process.Webhooks, error) {
+	if g.auth != nil {
+		return process.StartWebhooks(ctx, process.WebhookConfig{
+			Store: g.store, Events: g.events, Render: api.Normalized, Now: g.now, Logger: g.logger,
+		})
+	}
+	stored, err := g.store.ListSubscriptions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read subscriptions: %w", err)
+	}
+	if len(stored) > 0 {
+		g.logger.WarnContext(ctx, "no auth is configured: the stored subscriptions are not called", "subscriptions", len(stored))
+	}
+	return nil, nil
+}
+
 // Serve runs the HTTP API and push ingest on l, the MQTT ingest, every pull source, collector and harvester until ctx is cancelled or one of them fails.
 func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -729,8 +747,12 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	if addr, ok := l.Addr().(*net.TCPAddr); g.auth == nil && ok && !addr.IP.IsLoopback() {
 		g.logger.WarnContext(ctx, "no auth is configured: anyone who can reach this address reads every entity", "addr", addr.String())
 	}
+	webhooks, err := g.startWebhooks(ctx)
+	if err != nil {
+		return errors.Join(err, l.Close())
+	}
 	server := &http.Server{
-		Handler:           g.routes(ctx.Done()),
+		Handler:           g.routes(ctx.Done(), webhooks),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
@@ -738,6 +760,12 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 		ErrorLog:          slog.NewLogLogger(g.logger.Handler(), slog.LevelError),
 	}
 	var workers []func() error
+	if webhooks != nil {
+		workers = append(workers, func() error {
+			webhooks.Wait(ctx)
+			return nil
+		})
+	}
 	for _, harvester := range g.harvesters {
 		run, err := process.Subscribe(ctx, harvester)
 		if err != nil {

@@ -25,7 +25,7 @@ func ValidateThreshold(t Threshold) error {
 	if err := errors.Join(ValidatePropertyName(t.Name), ValidatePropertyName(t.Property)); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidThreshold, err)
 	}
-	if id, err := ParseEntityID(entityIDPrefix + t.Type + ":x"); t.Type != "" && (err != nil || id.Type() != t.Type) {
+	if t.Type != "" && !isEntityType(t.Type) {
 		return fmt.Errorf("%w: invalid entity type %q", ErrInvalidThreshold, t.Type)
 	}
 	switch {
