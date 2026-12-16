@@ -830,8 +830,9 @@ func TestRunDoesNotRedeliverHandledMessages(t *testing.T) {
 	stop()
 	restarted := newRecorder()
 	cfg.Logger = slog.New(restarted)
+	previous, _ := srv.Clients.Get(cfg.ClientID)
 	startRun(t, cfg)
-	waitSubscribed(t, srv, testTopic)
+	waitTakenOver(t, srv, previous)
 	publish(t, srv, testTopic, `{"value": 2}`)
 
 	if value, _ := st.next(t).Property.Value.Number(); value != 2 {
@@ -887,6 +888,15 @@ func TestRunStopsWhileTheRedeliveryReconnectFails(t *testing.T) {
 	stop()
 }
 
+// waitTakenOver is needed before publishing: the broker loses a message that arrives while a session changes hands.
+func waitTakenOver(t *testing.T, srv *mqtt.Server, previous *mqtt.Client) {
+	t.Helper()
+	poll(t, testDeadline, "the new connection to take over the session", func() bool {
+		cl, ok := srv.Clients.Get(previous.ID)
+		return ok && cl != previous
+	})
+}
+
 func waitAcked(t *testing.T, srv *mqtt.Server, clientID string) {
 	t.Helper()
 	poll(t, testDeadline, "the broker to see every message acknowledged", func() bool {
@@ -909,8 +919,9 @@ func TestRunAcksMessagesOnATopicNoLongerConfigured(t *testing.T) {
 	log := newRecorder()
 	cfg.Logger = slog.New(log)
 	cfg.Mappings = map[string]ingest.Mapping{testTopic: cfg.Mappings[testTopic]}
+	previous, _ := srv.Clients.Get(cfg.ClientID)
 	startRun(t, cfg)
-	waitSubscribed(t, srv, testTopic)
+	waitTakenOver(t, srv, previous)
 	publish(t, srv, oldTopic, `{"value": 1}`)
 	publish(t, srv, testTopic, `{"value": 2}`)
 
