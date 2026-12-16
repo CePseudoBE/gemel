@@ -1,0 +1,39 @@
+name: image
+
+on:
+  workflow_call:
+    inputs:
+      tag: {type: string, required: true}
+  # Publishes the image of an existing version again: gh workflow run image.yml -f tag=v1.0.0
+  workflow_dispatch:
+    inputs:
+      tag: {type: string, required: true}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - run: echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # Docker Hub often refuses GitHub's shared runners, so its images come from a mirror first.
+      - run: |
+          printf '[registry."docker.io"]\nmirrors = ["mirror.gcr.io"]\n' > "$RUNNER_TEMP/buildkitd.toml"
+          docker buildx create --use --buildkitd-config "$RUNNER_TEMP/buildkitd.toml" \
+            --driver-opt image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+      - run: |
+          version=${TAG#v}
+          docker buildx build --push --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="$version" --build-arg COMMIT="$(git rev-parse --short HEAD)" \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.licenses=Apache-2.0 \
+            --tag "ghcr.io/cepseudobe/gemel:$version" --tag ghcr.io/cepseudobe/gemel:latest .
