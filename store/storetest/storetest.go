@@ -15,7 +15,6 @@ import (
 	"github.com/CePseudoBE/gemel/store"
 )
 
-// Whole seconds in UTC so adapters with coarser time precision still compare equal.
 var t0 = time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 
 type contract struct {
@@ -55,6 +54,50 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("invalid place is rejected", c.invalidPlace)
 	t.Run("location is taken by a GPS place", c.locationTakenByGPS)
 	t.Run("names and units a store cannot keep", c.uncleanNames)
+	t.Run("observation times keep their nanoseconds", c.nanoseconds)
+	t.Run("text with control characters", c.controlText)
+	t.Run("concurrent batches in opposite order", c.oppositeBatches)
+}
+
+func (c contract) nanoseconds(t *testing.T) {
+	s, room := c.newRoom(t)
+	next := property(500, "ppm", t0.Add(time.Nanosecond))
+	mustApply(t, s, core.Change{EntityID: room.ID, Name: "co2", Property: next})
+	want := maps.Clone(room.Properties)
+	want["co2"] = next
+	assertProperties(t, mustGet(t, s, room.ID), want)
+}
+
+func (c contract) controlText(t *testing.T) {
+	s, room := c.newRoom(t)
+	text := core.Property{Value: core.TextValue("a\x00b\n"), ObservedAt: t0}
+	mustApply(t, s, core.Change{EntityID: room.ID, Name: "note", Property: text})
+	want := maps.Clone(room.Properties)
+	want["note"] = text
+	assertProperties(t, mustGet(t, s, room.ID), want)
+}
+
+func (c contract) oppositeBatches(t *testing.T) {
+	const rounds = 25
+	s, room := c.newRoom(t)
+	var wg sync.WaitGroup
+	for _, names := range [][]string{{"co2", "temperature"}, {"temperature", "co2"}, {"co2", "temperature"}, {"temperature", "co2"}} {
+		wg.Go(func() {
+			for i := range rounds {
+				at := t0.Add(time.Duration(i+1) * time.Second)
+				changes := make([]core.Change, 0, len(names))
+				for _, name := range names {
+					changes = append(changes, core.Change{EntityID: room.ID, Name: name, Property: property(float64(i), "ppm", at)})
+				}
+				if err := s.Apply(t.Context(), changes); err != nil {
+					t.Errorf("Apply() error = %v", err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	last := property(rounds-1, "ppm", t0.Add(rounds*time.Second))
+	assertProperties(t, mustGet(t, s, room.ID), map[string]core.Property{"co2": last, "temperature": last})
 }
 
 func (c contract) uncleanNames(t *testing.T) {

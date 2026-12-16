@@ -41,6 +41,10 @@ func RunHistoryStore(t *testing.T, newStores func(t *testing.T) (store.EntitySto
 	t.Run("name taken by another attribute", c.nameTaken)
 	t.Run("returned slices are copies", c.copies)
 	t.Run("concurrent appends", c.concurrent)
+	t.Run("concurrent batches in opposite order", c.oppositeBatches)
+	t.Run("readings one nanosecond apart", c.nanoseconds)
+	t.Run("text with control characters", c.controlText)
+	t.Run("readings centuries apart", c.farApart)
 }
 
 func (c historyContract) appendThenRange(t *testing.T) {
@@ -312,6 +316,53 @@ func (c historyContract) concurrent(t *testing.T) {
 	}
 	assertBuckets(t, mustHourly(t, h, room, "co2", t0, t0.Add(time.Hour)),
 		[]core.HourlyBucket{{Hour: t0, Avg: 3.5, Min: 0, Max: workers - 1, Count: workers}})
+}
+
+func (c historyContract) oppositeBatches(t *testing.T) {
+	const rounds = 25
+	h, room := c.newRoom(t)
+	var wg sync.WaitGroup
+	batches := [][]string{{"co2", "humidity"}, {"humidity", "co2"}, {"co2", "humidity"}, {"humidity", "co2"}}
+	for worker, names := range batches {
+		wg.Go(func() {
+			for i := range rounds {
+				at := t0.Add(time.Duration(len(batches)*i+worker) * time.Second)
+				// A new week each round makes the workers prepare storage for the same new period at once.
+				later := at.AddDate(0, 0, 7*(i+1))
+				batch := []core.Change{reading(room, names[0], 1, at), reading(room, names[1], 1, at), reading(room, names[0], 1, later)}
+				if err := h.Append(t.Context(), batch); err != nil {
+					t.Errorf("Append() error = %v", err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for _, name := range []string{"co2", "humidity"} {
+		assertBuckets(t, mustHourly(t, h, room, name, t0, t0.Add(time.Hour)),
+			[]core.HourlyBucket{{Hour: t0, Avg: 1, Min: 1, Max: 1, Count: len(batches) * rounds}})
+	}
+}
+
+func (c historyContract) nanoseconds(t *testing.T) {
+	h, room := c.newRoom(t)
+	next := t0.Add(time.Nanosecond)
+	mustAppend(t, h, reading(room, "co2", 400, t0), reading(room, "co2", 500, next))
+	assertPoints(t, mustRange(t, h, room, "co2", t0, t0.Add(time.Hour)), []store.Point{point(400, t0), point(500, next)})
+	assertPoints(t, mustRange(t, h, room, "co2", t0, next), []store.Point{point(400, t0)})
+}
+
+func (c historyContract) controlText(t *testing.T) {
+	h, room := c.newRoom(t)
+	value := core.TextValue("a\x00b\n")
+	mustAppend(t, h, core.Change{EntityID: room, Name: "note", Property: core.Property{Value: value, ObservedAt: t0}})
+	assertPoints(t, mustRange(t, h, room, "note", t0, t0.Add(time.Hour)), []store.Point{{ObservedAt: t0, Value: value}})
+}
+
+func (c historyContract) farApart(t *testing.T) {
+	h, room := c.newRoom(t)
+	first, last := time.Unix(0, math.MinInt64), time.Unix(0, math.MaxInt64-1)
+	mustAppend(t, h, reading(room, "co2", 1, first), reading(room, "co2", 2, t0), reading(room, "co2", 3, last))
+	assertPoints(t, mustRange(t, h, room, "co2", first, last.Add(time.Second)), []store.Point{point(1, first), point(2, t0), point(3, last)})
 }
 
 func (c historyContract) newRoom(t *testing.T) (store.HistoryStore, core.EntityID) {

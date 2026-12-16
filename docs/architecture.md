@@ -87,7 +87,9 @@ These are starting points; M0 needs only a small part of `EntityStore`.
 
 History uses a long layout: one row per reading (series, time, value), so any new property
 works without a schema change. The same six tables exist in SQLite and Postgres
-(Postgres types below; SQLite uses `INTEGER`, `REAL` and `TEXT`).
+(Postgres types below; SQLite uses `INTEGER`, `REAL` and `TEXT`). Times are Unix nanoseconds, because
+`timestamptz` keeps only microseconds, and JSON is stored as `text`, because `jsonb` rejects the NUL
+characters a text value may hold.
 
 ```mermaid
 erDiagram
@@ -99,8 +101,8 @@ erDiagram
   entities {
     text id PK
     text type
-    jsonb place
-    timestamptz updated_at
+    text place
+    bigint updated_at
   }
   relationships {
     text from_id FK
@@ -115,19 +117,19 @@ erDiagram
   }
   latest {
     bigint series_id PK
-    timestamptz observed_at
+    bigint observed_at
     double value_num
-    jsonb value_json
+    text value_json
   }
   history {
     bigint series_id PK
-    timestamptz observed_at PK
+    bigint observed_at PK
     double value_num
-    jsonb value_json
+    text value_json
   }
   history_hourly {
     bigint series_id PK
-    timestamptz hour PK
+    bigint hour PK
     double avg
     double min
     double max
@@ -147,7 +149,8 @@ erDiagram
   `value_json`. Exactly one of the two is set.
 - Volumes, assuming 3 properties per sensor and one reading per minute: ~43 000 rows per day for
   10 sensors (SQLite, retention by `DELETE`); ~4.3 million per day for 1 000 sensors (Postgres,
-  `history` partitioned by week, retention by dropping old partitions).
+  `history` partitioned by week with one partition for everything before 2020,
+  retention by dropping old partitions).
 - City scale later: a TimescaleDB adapter with the same tables plus compression, behind `HistoryStore`.
 - Rejected: a wide table per entity type (needs `ALTER TABLE` whenever a property appears) and one
   JSON snapshot per entity and time (aggregates dig into JSON; every update copies all properties).
