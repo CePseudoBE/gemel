@@ -188,7 +188,11 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 		name   string
 		mutate func(*testing.T, *gemel.Config)
 	}{
-		{"empty SQLitePath", func(_ *testing.T, c *gemel.Config) { c.SQLitePath = "" }},
+		{"no store", func(_ *testing.T, c *gemel.Config) { c.SQLitePath = "" }},
+		{"two stores", func(_ *testing.T, c *gemel.Config) { c.PostgresURL = "postgres://localhost/gemel" }},
+		{"invalid Postgres URL", func(_ *testing.T, c *gemel.Config) {
+			c.SQLitePath, c.PostgresURL = "", "postgres://localhost:port/gemel"
+		}},
 		{"empty BrokerURL", func(_ *testing.T, c *gemel.Config) { c.BrokerURL = "" }},
 		{"mapping entity not declared", func(t *testing.T, c *gemel.Config) {
 			t.Helper()
@@ -458,6 +462,24 @@ func testSource(t *testing.T, c *gemel.Config) gemel.Source {
 			{EntityID: c.Entities[0], Property: "outside", Unit: "CEL", Value: "current.t", ObservedAt: "current.at"},
 			{EntityID: c.Entities[0], Property: "sky", Type: "text", Value: "current.sky"},
 		},
+	}
+}
+
+func TestNewDoesNotEchoThePostgresPassword(t *testing.T) {
+	for name, url := range map[string]string{
+		"invalid URL":        "postgres://gemel:s3cret@localhost:port/gemel",
+		"unreachable server": "postgres://gemel:s3cret@127.0.0.1:1/gemel",
+		"unescaped @":        "postgres://gemel:pa@s3cret@127.0.0.1:1/gemel",
+		"quoted URL":         `"postgres://gemel:s3cret@127.0.0.1:1/gemel?sslmode=disable"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := validConfig(t, "tcp://127.0.0.1:1883")
+			cfg.SQLitePath, cfg.PostgresURL = "", url
+			_, err := gemel.New(t.Context(), cfg)
+			if err == nil || strings.Contains(err.Error(), "s3cret") {
+				t.Errorf("New() error = %v, want an error without the password", err)
+			}
+		})
 	}
 }
 

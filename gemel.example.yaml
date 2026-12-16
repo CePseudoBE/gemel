@@ -6,6 +6,11 @@ listen: 127.0.0.1:8080
 # SQLite database file, created on first start.
 sqlite: gemel.db
 
+# PostgreSQL instead of SQLite, for a thousand sensors and more: remove the sqlite line and set
+# the connection URL. ${NAME} reads it from the environment; URL-escape special characters in the password.
+# Add ?sslmode=verify-full when the server is on another machine: the default falls back to clear text.
+# postgres: ${GEMEL_POSTGRES_URL}
+
 # MQTT broker, needed by mappings and MQTT sources; a local mosquitto listens on port 1883 by default.
 broker: tcp://localhost:1883
 

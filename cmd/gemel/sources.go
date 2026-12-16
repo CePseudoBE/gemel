@@ -70,6 +70,18 @@ func expandEnv(s string, lookupEnv func(string) (string, bool)) (string, error) 
 	return expanded, nil
 }
 
+// expandSetting rejects a setting that expands to nothing, which would silently turn it off.
+func expandSetting(s string, lookupEnv func(string) (string, bool)) (string, error) {
+	expanded, err := expandEnv(s, lookupEnv)
+	if err != nil {
+		return "", err
+	}
+	if s != "" && expanded == "" {
+		return "", fmt.Errorf("%w: set but expands to nothing", gemel.ErrInvalidConfig)
+	}
+	return expanded, nil
+}
+
 func loadSource(path string, lookupEnv func(string) (string, bool)) (gemel.Source, error) {
 	file, err := os.Open(filepath.Clean(path))
 	if err != nil {

@@ -92,12 +92,11 @@ func loadConfig(path string, now time.Time, lookupEnv func(string) (string, bool
 	if err != nil {
 		return config{}, fmt.Errorf("load config %s: %w", path, err)
 	}
-	rawStatusToken := cfg.Gemel.StatusToken
-	if cfg.Gemel.StatusToken, err = expandEnv(rawStatusToken, lookupEnv); err != nil {
+	if cfg.Gemel.StatusToken, err = expandSetting(cfg.Gemel.StatusToken, lookupEnv); err != nil {
 		return config{}, fmt.Errorf("load config %s: status token: %w", path, err)
 	}
-	if rawStatusToken != "" && cfg.Gemel.StatusToken == "" {
-		return config{}, fmt.Errorf("%w: load config %s: status token is set but expands to nothing", gemel.ErrInvalidConfig, path)
+	if cfg.Gemel.PostgresURL, err = expandSetting(cfg.Gemel.PostgresURL, lookupEnv); err != nil {
+		return config{}, fmt.Errorf("load config %s: postgres: %w", path, err)
 	}
 	for _, sourcePath := range cfg.SourcePaths {
 		source, err := loadSource(besideConfig(path, sourcePath), lookupEnv)

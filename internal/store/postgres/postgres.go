@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,7 +19,7 @@ import (
 )
 
 // ErrInvalidURL reports a connection URL that cannot be parsed; it leaves out the URL, which may hold a password.
-var ErrInvalidURL = errors.New("invalid Postgres URL")
+var ErrInvalidURL = errors.New("invalid Postgres URL: want postgres://user:password@host/database with special characters escaped")
 
 const (
 	maxOpenConns = 10
@@ -79,17 +80,33 @@ type Store struct {
 
 // ValidateURL reports a connection URL that Open could not parse.
 func ValidateURL(url string) error {
-	if _, err := pgx.ParseConfig(url); err != nil {
-		return ErrInvalidURL
+	_, err := parseURL(url)
+	return err
+}
+
+// parseURL refuses what pgx accepts but reads wrongly, since the password would then end up in error messages:
+// anything else than a postgres URL, and a password with an unescaped '@' or '/', which moves into the host or database.
+func parseURL(url string) (*pgx.ConnConfig, error) {
+	if !strings.HasPrefix(url, "postgres://") && !strings.HasPrefix(url, "postgresql://") {
+		return nil, ErrInvalidURL
 	}
-	return nil
+	config, err := pgx.ParseConfig(url)
+	if err != nil || strings.Contains(config.Host+config.Database, "@") {
+		return nil, ErrInvalidURL
+	}
+	for _, fallback := range config.Fallbacks {
+		if strings.Contains(fallback.Host, "@") {
+			return nil, ErrInvalidURL
+		}
+	}
+	return config, nil
 }
 
 // Open connects to the PostgreSQL database at url and creates the tables it needs.
 func Open(ctx context.Context, url string) (*Store, error) {
-	config, err := pgx.ParseConfig(url)
+	config, err := parseURL(url)
 	if err != nil {
-		return nil, ErrInvalidURL
+		return nil, err
 	}
 	db := stdlib.OpenDB(*config)
 	db.SetMaxOpenConns(maxOpenConns)

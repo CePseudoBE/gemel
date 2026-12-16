@@ -79,6 +79,29 @@ func TestLoadConfigReadsTheStatusTokenFromTheEnvironment(t *testing.T) {
 	}
 }
 
+func TestLoadConfigReadsThePostgresURLFromTheEnvironment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gemel.yaml")
+	yaml := strings.Replace(validYAML, "sqlite: gemel.db", "postgres: ${DATABASE_URL}", 1)
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	load := func(url string) (config, error) {
+		return loadConfig(path, time.Now(), func(name string) (string, bool) { return url, name == "DATABASE_URL" })
+	}
+
+	const url = "postgres://gemel:s3cret@localhost/gemel"
+	cfg, err := load(url)
+	if err != nil || cfg.Gemel.PostgresURL != url || cfg.Gemel.SQLitePath != "" {
+		t.Errorf("loadConfig() = %q, %v, want the URL from the environment", cfg.Gemel.PostgresURL, err)
+	}
+	if _, err := load(""); !errors.Is(err, gemel.ErrInvalidConfig) {
+		t.Errorf("loadConfig() with an empty variable error = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := loadConfig(path, time.Now(), noEnv); !errors.Is(err, gemel.ErrInvalidConfig) {
+		t.Errorf("loadConfig() with a missing variable error = %v, want ErrInvalidConfig", err)
+	}
+}
+
 func TestParseConfigRejects(t *testing.T) {
 	tests := []struct {
 		name    string

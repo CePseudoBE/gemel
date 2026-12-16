@@ -17,6 +17,7 @@ import (
 	"github.com/CePseudoBE/gemel/core"
 	"github.com/CePseudoBE/gemel/internal/api"
 	"github.com/CePseudoBE/gemel/internal/ingest"
+	"github.com/CePseudoBE/gemel/internal/store/postgres"
 	"github.com/CePseudoBE/gemel/internal/store/sqlite"
 	"github.com/CePseudoBE/gemel/internal/web"
 	"github.com/CePseudoBE/gemel/store"
@@ -229,7 +230,10 @@ func (cfg Config) targets() []target {
 
 // Config describes the store, the inputs and the entities Gemel serves.
 type Config struct {
+	// SQLitePath is the database file, created if missing; set either SQLitePath or PostgresURL.
 	SQLitePath string
+	// PostgresURL is a "postgres://" connection URL; it may hold a password and is never logged.
+	PostgresURL string
 	// BrokerURL is required only when a mapping or a source reads MQTT.
 	BrokerURL string
 	// ClientID names the persistent MQTT session, so unacknowledged readings survive a restart; empty means "gemel-<hostname>".
@@ -253,9 +257,15 @@ type Config struct {
 	Now func() time.Time
 }
 
+type closableStore interface {
+	store.EntityStore
+	store.HistoryStore
+	Close() error
+}
+
 // Gemel is a configured runtime, ready to Serve.
 type Gemel struct {
-	store  *sqlite.Store
+	store  closableStore
 	logger *slog.Logger
 	// mqtt is nil when no mapping or source reads MQTT.
 	mqtt       *ingest.Config
@@ -270,12 +280,17 @@ type Gemel struct {
 
 func (cfg Config) validate(now time.Time) error {
 	switch {
-	case cfg.SQLitePath == "":
-		return fmt.Errorf("%w: no SQLite path", ErrInvalidConfig)
+	case (cfg.SQLitePath == "") == (cfg.PostgresURL == ""):
+		return fmt.Errorf("%w: set exactly one of a SQLite path and a Postgres URL", ErrInvalidConfig)
 	case cfg.BrokerURL == "" && cfg.usesMQTT():
 		return fmt.Errorf("%w: no broker URL", ErrInvalidConfig)
 	case len(cfg.Mappings) == 0 && len(cfg.Sources) == 0 && len(cfg.Collectors) == 0:
 		return fmt.Errorf("%w: no mappings, sources or collectors", ErrInvalidConfig)
+	}
+	if cfg.PostgresURL != "" {
+		if err := postgres.ValidateURL(cfg.PostgresURL); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+		}
 	}
 	for _, e := range cfg.Model {
 		if err := errors.Join(core.ValidateEntity(e), core.ValidateNotFuture(e, now)); err != nil {
@@ -359,7 +374,22 @@ func (cfg Config) validateTargets() error {
 	return nil
 }
 
-// New opens the SQLite store and creates the declared entities; it does not connect to the broker.
+func openStore(ctx context.Context, cfg Config) (closableStore, error) {
+	if cfg.PostgresURL != "" {
+		s, err := postgres.Open(ctx, cfg.PostgresURL)
+		if err != nil {
+			return nil, fmt.Errorf("open Postgres store: %w", err)
+		}
+		return s, nil
+	}
+	s, err := sqlite.Open(ctx, cfg.SQLitePath)
+	if err != nil {
+		return nil, fmt.Errorf("open store %s: %w", cfg.SQLitePath, err)
+	}
+	return s, nil
+}
+
+// New opens the store and creates the declared entities; it does not connect to the broker.
 func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	now := cfg.Now
 	if now == nil {
@@ -372,9 +402,9 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	entities, err := sqlite.Open(ctx, cfg.SQLitePath)
+	entities, err := openStore(ctx, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("open store %s: %w", cfg.SQLitePath, err)
+		return nil, err
 	}
 	if err := createModel(ctx, entities, cfg.Model, logger); err != nil {
 		return nil, errors.Join(err, entities.Close())
