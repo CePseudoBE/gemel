@@ -9,6 +9,7 @@ const unitNames = {
   WTT: "W", KWT: "kW", KWH: "kWh", MTR: "m", MTK: "m²", MTQ: "m³", KMH: "km/h", MTS: "m/s",
 };
 
+const collator = new Intl.Collator(undefined, { numeric: true });
 const byId = (id) => document.getElementById(id);
 const entities = new Map();
 let selected = new URLSearchParams(location.search).get("id");
@@ -16,6 +17,9 @@ let property = null;
 // chart is what drawChart shows; a live value is added to it, and the window is redrawn on resize.
 let chart = null;
 let reloading = null;
+let retry;
+let streaming = false;
+let loaded = false;
 // waiting holds the changes that arrive during a load, whose answer may be older than they are.
 let waiting = [];
 
@@ -65,14 +69,30 @@ async function loadEntities() {
 
 // reload joins the calls made while one load runs, such as a burst of changes from new entities.
 function reload() {
+  clearTimeout(retry);
   reloading ??= loadEntities()
-    .catch((error) => { byId("list-status").textContent = `Cannot load the entities: ${error.message}`; })
+    .then(() => {
+      loaded = true;
+      if (entities.has(selected) && property === null) {
+        select(selected);
+      }
+    })
+    .catch((error) => {
+      loaded = false;
+      byId("list-status").textContent = `Cannot load the entities: ${error.message}`;
+      retry = setTimeout(reload, retryMilliseconds);
+    })
     .finally(() => {
       reloading = null;
+      showConnection();
       // Loading again for an entity that is still unknown would never end.
       waiting.splice(0).filter((change) => entities.has(change.id)).forEach(applyChange);
     });
   return reloading;
+}
+
+function showConnection() {
+  byId("connection").textContent = !streaming ? "Connection lost, trying again" : loaded ? "Live" : "Loading";
 }
 
 function link(entity) {
@@ -105,7 +125,7 @@ function branch(siblings, children, open) {
 
 function renderTree() {
   const filter = byId("filter").value.trim().toLowerCase();
-  const sorted = [...entities.values()].sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }));
+  const sorted = [...entities.values()].sort((a, b) => collator.compare(nameOf(a), nameOf(b)));
   if (filter) {
     const matches = sorted.filter((entity) => `${nameOf(entity)} ${entity.id}`.toLowerCase().includes(filter));
     byId("list-status").textContent = `${matches.length} of ${entities.size} entities`;
@@ -129,6 +149,7 @@ function renderEntity() {
   byId("entity").hidden = !entity;
   byId("message").hidden = Boolean(entity);
   if (!entity) {
+    document.title = "Gemel";
     byId("message").textContent = selected ? `No entity ${selected}, or you may not read it.` : "Choose an entity.";
     return;
   }
@@ -184,7 +205,7 @@ async function showPlace() {
     if (id !== selected) {
       return;
     }
-    line.append(placeText(place));
+    line.replaceChildren(placeText(place));
     if (place.node?.hasFile) {
       const button = element("a", "Download the 3D file");
       button.href = `/api/places/${encodeURIComponent(id)}/file`;
@@ -254,7 +275,13 @@ async function showHistory(name) {
     if (!current()) {
       return;
     }
-    chart = { points, from, to, unit, hourly: days > 1, maxGap: days > 1 ? 3 * hour : Infinity, label: `${name} over time; use the arrow keys to read values` };
+    const latest = entities.get(id)[name];
+    const time = Date.parse(latest.observedAt);
+    // A reading that arrived during the request may be missing from its answer.
+    if (days === 1 && typeof latest.value === "number" && time >= from && time > (points.at(-1)?.time ?? 0)) {
+      points.push({ time, value: latest.value });
+    }
+    chart = { points, from, to: Math.max(to, points.at(-1)?.time ?? 0), unit, hourly: days > 1, maxGap: days > 1 ? 3 * hour : Infinity, label: `${name} over time; use the arrow keys to read values` };
     renderChart();
   } catch (error) {
     if (current()) {
@@ -274,7 +301,11 @@ function renderChart() {
     return;
   }
   byId("history-note").textContent = hourly ? "Hourly average; the band runs from the lowest to the highest value." : "Every value.";
+  const focused = byId("chart").contains(document.activeElement);
   drawChart(byId("chart"), chart);
+  if (focused) {
+    byId("chart").firstElementChild.focus();
+  }
   const titles = hourly ? ["Hour", "Average", "Lowest", "Highest"] : ["Observed", "Value"];
   byId("points-head").replaceChildren(element("tr", ...titles.map((title) => {
     const th = element("th", title);
@@ -323,17 +354,17 @@ function applyChange(change) {
 function follow() {
   const stream = new EventSource("/api/stream");
   stream.onopen = async () => {
-    byId("connection").textContent = "Live";
+    streaming = true;
+    const stale = property;
     await reload();
-    if (property !== null) {
-      showHistory(property);
-    } else if (entities.has(selected)) {
-      select(selected);
+    if (stale !== null && stale === property && entities.get(selected)?.[stale]) {
+      showHistory(stale);
     }
   };
   stream.onmessage = (event) => applyChange(JSON.parse(event.data));
   stream.onerror = () => {
-    byId("connection").textContent = "Connection lost, trying again";
+    streaming = false;
+    showConnection();
     // The browser gives up after an answer such as 401 or 503; the reload sends a logged-out reader to the login.
     if (stream.readyState === EventSource.CLOSED) {
       reload();
