@@ -152,17 +152,19 @@ func routePatterns(t *testing.T) []string {
 // A new mux pattern fails here until someone decides who may call it; a path checked inside a handler escapes this test.
 func TestEveryRouteIsProtectedOrPublic(t *testing.T) {
 	protected := map[string]string{
+		"GET /ngsi-ld/v1/entities":               "/ngsi-ld/v1/entities",
 		"GET /ngsi-ld/v1/entities/{id}":          "/ngsi-ld/v1/entities/" + room1URN,
 		"GET /ngsi-ld/v1/temporal/entities/{id}": "/ngsi-ld/v1/temporal/entities/" + room1URN,
+		"GET /api/stream":                        "/api/stream",
 		"POST /ingest/{source}":                  "/ingest/weather",
 		"GET /api/sources":                       "/api/sources",
 	}
 	public := []string{
-		"GET /{$}", "GET /app.js",
+		"GET /{$}", "GET /app.js", "GET /healthz", "GET /readyz",
 		"GET /login", "POST /login", "POST /logout", "GET /login/oidc", "GET /login/oidc/callback",
 	}
 	// These only forward to the routes above.
-	mounts := []string{"/", "/ngsi-ld/", "/login", "/login/", "/logout"}
+	mounts := []string{"/", "/ngsi-ld/", "/api/stream", "/login", "/login/", "/logout"}
 
 	patterns := routePatterns(t)
 	known := slices.Concat(public, mounts, slices.Collect(maps.Keys(protected)))

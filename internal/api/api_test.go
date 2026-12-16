@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,12 +37,9 @@ func (f *fakeStore) Get(_ context.Context, id core.EntityID) (core.Entity, error
 	return core.Entity{}, fmt.Errorf("%w: %s", store.ErrNotFound, id)
 }
 
-func (f *fakeStore) Create(context.Context, core.Entity) error {
-	return errors.New("not used")
-}
-
-func (f *fakeStore) Apply(context.Context, []core.Change) error {
-	return errors.New("not used")
+func (f *fakeStore) List(context.Context) ([]core.Entity, error) {
+	byID := func(a, b core.Entity) int { return strings.Compare(a.ID.String(), b.ID.String()) }
+	return slices.SortedFunc(maps.Values(f.entities), byID), f.err
 }
 
 func mustParseID(t *testing.T, s string) core.EntityID {
@@ -187,7 +186,7 @@ func TestGetEntity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			handler := api.New(tt.store, &fakeHistory{}, nil, slog.New(slog.NewTextHandler(&logs, nil)))
+			handler := api.New(api.Config{Entities: tt.store, History: &fakeHistory{}, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
 

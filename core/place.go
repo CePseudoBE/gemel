@@ -164,3 +164,27 @@ func LocalToGPS(a Anchor, p Place) (Place, error) {
 	}
 	return Place{Kind: PlaceGPS, GPS: gps}, nil
 }
+
+// Locate returns the GPS position of e, its own or its local place measured from the nearest ancestor anchor; parentOf follows isPartOf.
+func Locate(e Entity, parentOf func(Entity) (Entity, bool)) (GPS, bool) {
+	if e.Place.Kind == PlaceGPS {
+		return e.Place.GPS, true
+	}
+	if e.Place.Kind != PlaceLocal {
+		return GPS{}, false
+	}
+	place, visited := e.Place, make(map[EntityID]bool)
+	for !visited[e.ID] {
+		visited[e.ID] = true
+		parent, ok := parentOf(e)
+		if !ok {
+			break
+		}
+		if parent.Anchor != (Anchor{}) {
+			located, err := LocalToGPS(parent.Anchor, place)
+			return located.GPS, err == nil
+		}
+		e = parent
+	}
+	return GPS{}, false
+}

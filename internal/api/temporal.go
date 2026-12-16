@@ -48,21 +48,17 @@ func (h handler) getTemporalEntity(w http.ResponseWriter, r *http.Request, id co
 	case h.historySlots <- struct{}{}:
 		defer func() { <-h.historySlots }()
 	default:
-		w.Header().Set("Retry-After", "1")
-		h.writeJSON(ctx, w, http.StatusServiceUnavailable, problem{
-			Type: "about:blank", Title: "Too many history queries", Detail: "retry in a moment",
-		})
+		h.writeBusy(ctx, w, "Too many history queries")
 		return
 	}
-	q, err := parseTemporalQuery(r.URL.Query())
-	if errors.Is(err, errUnsupported) {
-		h.writeJSON(ctx, w, http.StatusNotImplemented, problem{
-			Type: problemTypeBase + "OperationNotSupported", Title: "Not implemented", Detail: err.Error(),
-		})
-		return
-	}
+	values, err := parseQueryString(r)
 	if err != nil {
-		h.writeJSON(ctx, w, http.StatusBadRequest, badRequest(err.Error()))
+		h.refuseQuery(ctx, w, err)
+		return
+	}
+	q, err := parseTemporalQuery(values)
+	if err != nil {
+		h.refuseQuery(ctx, w, err)
 		return
 	}
 	body, err := h.temporalBody(ctx, id, q)
@@ -74,7 +70,7 @@ func (h handler) getTemporalEntity(w http.ResponseWriter, r *http.Request, id co
 	case errors.Is(err, store.ErrNotFound):
 		h.writeJSON(ctx, w, http.StatusNotFound, notFound(id))
 	default:
-		h.logger.ErrorContext(ctx, "read history", "id", id.String(), "err", err)
+		h.Logger.ErrorContext(ctx, "read history", "id", id.String(), "err", err)
 		h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)
 	}
 }
@@ -106,7 +102,7 @@ func (h handler) temporalBody(ctx context.Context, id core.EntityID, q temporalQ
 
 func (h handler) points(ctx context.Context, id core.EntityID, attr string, q temporalQuery, budget int) (any, int, error) {
 	// One more than the budget tells a full budget apart from an overflow.
-	points, err := h.history.Range(ctx, id, attr, q.from, q.to, budget+1)
+	points, err := h.History.Range(ctx, id, attr, q.from, q.to, budget+1)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -122,7 +118,7 @@ func (h handler) points(ctx context.Context, id core.EntityID, attr string, q te
 }
 
 func (h handler) hourly(ctx context.Context, id core.EntityID, attr string, q temporalQuery) (any, int, error) {
-	buckets, err := h.history.Hourly(ctx, id, attr, q.from, q.to)
+	buckets, err := h.History.Hourly(ctx, id, attr, q.from, q.to)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -215,7 +211,7 @@ func splitList(list, name string, limit int) ([]string, error) {
 	if list == "" {
 		return nil, fmt.Errorf("%s is required", name)
 	}
-	items := strings.Split(list, ",")
+	items := strings.SplitN(list, ",", limit+1)
 	if len(items) > limit {
 		return nil, fmt.Errorf("%s: at most %d items", name, limit)
 	}

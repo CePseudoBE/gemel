@@ -70,7 +70,7 @@ func TestAccess(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(route+"/"+tt.name, func(t *testing.T) {
 				grantsOf := func(*http.Request) ([]core.Grant, bool) { return tt.grants, !tt.unknown }
-				handler := api.New(entities, &fakeHistory{}, grantsOf, slog.New(slog.DiscardHandler))
+				handler := api.New(api.Config{Entities: entities, History: &fakeHistory{}, GrantsOf: grantsOf, Logger: slog.New(slog.DiscardHandler)})
 				recorder := httptest.NewRecorder()
 				handler.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path(tt.id), http.NoBody))
 				if recorder.Code != tt.want {
@@ -91,7 +91,7 @@ func TestOutsideLooksMissing(t *testing.T) {
 			return []core.Grant{{Role: core.RoleViewer, Under: floor}}, true
 		}
 		recorder := httptest.NewRecorder()
-		api.New(&fakeStore{entities: entities}, &fakeHistory{}, grantsOf, slog.New(slog.DiscardHandler)).
+		api.New(api.Config{Entities: &fakeStore{entities: entities}, History: &fakeHistory{}, GrantsOf: grantsOf, Logger: slog.New(slog.DiscardHandler)}).
 			ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody))
 		return fmt.Sprint(recorder.Code, recorder.Header(), recorder.Body)
 	}

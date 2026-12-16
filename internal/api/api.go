@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/CePseudoBE/gemel/bus"
 	"github.com/CePseudoBE/gemel/core"
 	"github.com/CePseudoBE/gemel/store"
 )
@@ -48,39 +49,71 @@ type problem struct {
 // GrantsFunc returns what the sender of a request may read, or false when the sender is unknown.
 type GrantsFunc func(*http.Request) ([]core.Grant, bool)
 
-type handler struct {
-	entities store.EntityStore
-	history  store.HistoryStore
-	grantsOf GrantsFunc
-	logger   *slog.Logger
-	// historySlots bounds concurrent history queries, which share the store with ingest writes.
-	historySlots chan struct{}
+// EntityReader is the part of the entity stores that the API reads.
+type EntityReader interface {
+	Get(ctx context.Context, id core.EntityID) (core.Entity, error)
+	store.EntityLister
 }
 
-// New returns a handler for the NGSI-LD routes backed by entities and their history; a nil grantsOf opens them to everyone.
-func New(entities store.EntityStore, history store.HistoryStore, grantsOf GrantsFunc, logger *slog.Logger) http.Handler {
+// Config holds what the API serves.
+type Config struct {
+	Entities EntityReader
+	History  store.HistoryStore
+	// GrantsOf is nil when the API is open to everyone.
+	GrantsOf GrantsFunc
+	Events   bus.EventBus
+	// Stop ends the open streams, which would otherwise hold up a shutdown.
+	Stop   <-chan struct{}
+	Logger *slog.Logger
+}
+
+type handler struct {
+	Config
+	// historySlots bounds concurrent history queries, which share the store with ingest writes.
+	historySlots chan struct{}
+	// listSlot lets one request at a time read the whole twin.
+	listSlot chan struct{}
+	// streamSlots bounds the open streams.
+	streamSlots chan struct{}
+}
+
+// New returns a handler for the NGSI-LD routes and the live stream; NGSI-LD routes outside the supported subset answer 501.
+func New(cfg Config) http.Handler {
 	h := handler{
-		entities: entities, history: history, grantsOf: grantsOf, logger: logger,
+		Config:       cfg,
 		historySlots: make(chan struct{}, maxHistoryQueries),
+		listSlot:     make(chan struct{}, 1),
+		streamSlots:  make(chan struct{}, maxStreams),
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ngsi-ld/v1/entities", h.queryEntities)
 	mux.HandleFunc("GET /ngsi-ld/v1/entities/{id}", h.forEntity(h.getEntity))
 	mux.HandleFunc("GET /ngsi-ld/v1/temporal/entities/{id}", h.forEntity(h.getTemporalEntity))
+	mux.HandleFunc("GET /api/stream", h.stream)
+	mux.HandleFunc("/ngsi-ld/", h.notImplemented)
 	return mux
+}
+
+// identify returns what the sender may read, or answers 401 and returns false.
+func (h handler) identify(w http.ResponseWriter, r *http.Request) ([]core.Grant, bool) {
+	if h.GrantsOf == nil {
+		return nil, true
+	}
+	grants, known := h.GrantsOf(r)
+	if !known {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		h.writeJSON(r.Context(), w, http.StatusUnauthorized, problem{Type: "about:blank", Title: "Login or API key required"})
+	}
+	return grants, known
 }
 
 // forEntity calls next only for an entity that the sender may read; any other one looks missing.
 func (h handler) forEntity(next func(http.ResponseWriter, *http.Request, core.EntityID)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		var grants []core.Grant
-		if h.grantsOf != nil {
-			var known bool
-			if grants, known = h.grantsOf(r); !known {
-				w.Header().Set("WWW-Authenticate", "Bearer")
-				h.writeJSON(ctx, w, http.StatusUnauthorized, problem{Type: "about:blank", Title: "Login or API key required"})
-				return
-			}
+		grants, ok := h.identify(w, r)
+		if !ok {
+			return
 		}
 		id, err := core.ParseEntityID(r.PathValue("id"))
 		if err != nil {
@@ -91,25 +124,32 @@ func (h handler) forEntity(next func(http.ResponseWriter, *http.Request, core.En
 			})
 			return
 		}
-		if h.grantsOf != nil {
-			allowed, err := core.CanRead(grants, id, h.parentOf(ctx))
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				h.logger.ErrorContext(ctx, "check access", "id", id.String(), "err", err)
-				h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)
-				return
-			}
-			if !allowed {
-				h.writeJSON(ctx, w, http.StatusNotFound, notFound(id))
-				return
-			}
+		if h.requireReadable(ctx, w, grants, id) {
+			next(w, r, id)
 		}
-		next(w, r, id)
 	}
+}
+
+// requireReadable reports whether grants cover id, or answers as if id did not exist and returns false.
+func (h handler) requireReadable(ctx context.Context, w http.ResponseWriter, grants []core.Grant, id core.EntityID) bool {
+	if h.GrantsOf == nil {
+		return true
+	}
+	allowed, err := core.CanRead(grants, id, h.parentOf(ctx))
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		h.Logger.ErrorContext(ctx, "check access", "id", id.String(), "err", err)
+		h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)
+		return false
+	}
+	if !allowed {
+		h.writeJSON(ctx, w, http.StatusNotFound, notFound(id))
+	}
+	return allowed
 }
 
 func (h handler) parentOf(ctx context.Context) func(core.EntityID) (core.EntityID, bool, error) {
 	return func(id core.EntityID) (core.EntityID, bool, error) {
-		entity, err := h.entities.Get(ctx, id)
+		entity, err := h.Entities.Get(ctx, id)
 		parent, ok := entity.Relationships[core.IsPartOf]
 		return parent, ok, err
 	}
@@ -121,19 +161,20 @@ func notFound(id core.EntityID) problem {
 
 func (h handler) getEntity(w http.ResponseWriter, r *http.Request, id core.EntityID) {
 	ctx := r.Context()
-	entity, err := h.entities.Get(ctx, id)
+	entity, err := h.Entities.Get(ctx, id)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		h.writeJSON(ctx, w, http.StatusNotFound, notFound(id))
 	case err != nil:
-		h.logger.ErrorContext(ctx, "get entity", "id", id.String(), "err", err)
+		h.Logger.ErrorContext(ctx, "get entity", "id", id.String(), "err", err)
 		h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)
 	default:
-		h.writeJSON(ctx, w, http.StatusOK, normalized(entity))
+		h.writeJSON(ctx, w, http.StatusOK, Normalized(entity))
 	}
 }
 
-func normalized(e core.Entity) map[string]any {
+// Normalized returns the NGSI-LD normalized form of e.
+func Normalized(e core.Entity) map[string]any {
 	body := make(map[string]any, len(e.Properties)+len(e.Relationships)+3)
 	for name, p := range e.Properties {
 		body[name] = property{
@@ -179,7 +220,7 @@ func coordinates(g core.GPS) []float64 {
 func (h handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
 	body, err := json.Marshal(v)
 	if err != nil {
-		h.logger.ErrorContext(ctx, "encode response", "err", err)
+		h.Logger.ErrorContext(ctx, "encode response", "err", err)
 		status = http.StatusInternalServerError
 		body, _ = json.Marshal(internalError)
 	}
@@ -189,6 +230,6 @@ func (h handler) writeJSON(ctx context.Context, w http.ResponseWriter, status in
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
-		h.logger.ErrorContext(ctx, "write response", "err", err)
+		h.Logger.ErrorContext(ctx, "write response", "err", err)
 	}
 }

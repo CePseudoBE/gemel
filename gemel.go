@@ -322,6 +322,7 @@ type Gemel struct {
 	store  publishingStore
 	events bus.EventBus
 	logger *slog.Logger
+	now    func() time.Time
 	// mqtt is nil when no mapping or source reads MQTT.
 	mqtt       *ingest.Config
 	pulls      []ingest.PullConfig
@@ -486,7 +487,7 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	if err := errors.Join(checkTargetsAgainstStore(ctx, entities, cfg.targets()), checkAlertsAgainstStore(ctx, entities, cfg.Alerts)); err != nil {
 		return nil, errors.Join(err, entities.Close())
 	}
-	g := &Gemel{store: entities, events: events, logger: logger, auth: access}
+	g := &Gemel{store: entities, events: events, logger: logger, now: now, auth: access}
 	g.wireHarvesters(cfg, now)
 	if err := errors.Join(g.wireInputs(cfg, now), g.wireAccess(cfg.StatusToken)); err != nil {
 		return nil, errors.Join(err, entities.Close())
@@ -691,7 +692,7 @@ func warnIfChanged(ctx context.Context, entities store.EntityStore, model core.E
 	return nil
 }
 
-func (g *Gemel) routes() http.Handler {
+func (g *Gemel) routes(stop <-chan struct{}) http.Handler {
 	routes := http.NewServeMux()
 	var grantsOf api.GrantsFunc
 	if g.auth != nil {
@@ -703,13 +704,20 @@ func (g *Gemel) routes() http.Handler {
 		routes.Handle("/login/", g.login)
 		routes.Handle("/logout", g.login)
 	}
-	routes.Handle("/ngsi-ld/", api.New(g.store, g.store, grantsOf, g.logger))
+	handler := api.New(api.Config{
+		Entities: g.store, History: g.store, GrantsOf: grantsOf, Events: g.events,
+		Stop: stop, Logger: g.logger,
+	})
+	routes.Handle("/ngsi-ld/", handler)
+	routes.Handle("/api/stream", handler)
 	if g.push != nil {
 		routes.Handle("POST /ingest/{source}", g.push)
 	}
 	if g.status != nil {
 		routes.Handle("GET /api/sources", g.status)
 	}
+	routes.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
+	routes.Handle("GET /readyz", &readiness{store: g.store, logger: g.logger, now: g.now})
 	routes.Handle("/", web.Handler())
 	return routes
 }
@@ -722,7 +730,7 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 		g.logger.WarnContext(ctx, "no auth is configured: anyone who can reach this address reads every entity", "addr", addr.String())
 	}
 	server := &http.Server{
-		Handler:           g.routes(),
+		Handler:           g.routes(ctx.Done()),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
