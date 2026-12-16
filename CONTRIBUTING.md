@@ -33,6 +33,13 @@ make test-integration   # needs Docker
   [Developer Certificate of Origin](https://developercertificate.org/): you wrote the change
   or have the right to submit it under the project's license.
 
+## Releasing (maintainers)
+
+1. Give the version a dated entry in `CHANGELOG.md`, update the image tag in `README.md`, and merge to `main`.
+2. Push the tag: `git tag -a v1.0.0 -m v1.0.0 && git push origin v1.0.0`. The release workflow runs the CI checks,
+   then writes a draft release with the archives and pushes the image to `ghcr.io/cepseudobe/gemel`.
+3. Read the draft on GitHub and publish it.
+
 ## AI-assisted contributions
 
 You may use AI coding tools. You remain the author and are fully accountable for what you submit.

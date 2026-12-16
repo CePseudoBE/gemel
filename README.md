@@ -69,27 +69,29 @@ On Windows, name it `gemel.exe`.
 
 ### Docker
 
-From a clone of the repository, build the image and run the quickstart in it. The container has its own network, so
+Run the quickstart from the image, in the folder of the archive or in a clone. The container has its own network, so
 Gemel must listen on every address there; the port stays limited to your machine:
 
 ```sh
-docker build -t gemel .
+export MSYS_NO_PATHCONV=1   # only for Git Bash on Windows, which rewrites the paths below
 mkdir config
 cp -r examples/building.yaml examples/sources config/
 sed 's/127.0.0.1:8080/0.0.0.0:8080/' examples/quickstart.yaml > config/gemel.yaml
-docker run -d --name gemel -p 127.0.0.1:8080:8080 -v gemel-data:/data -v "$PWD/config:/etc/gemel:ro" gemel
+docker run -d --name gemel -p 127.0.0.1:8080:8080 -v gemel-data:/data -v "$PWD/config:/etc/gemel:ro" \
+  ghcr.io/cepseudobe/gemel:1.0.0
 docker logs gemel
 ```
 
 The image runs as an unprivileged user that writes only to the `/data` volume: the database lands there, and the
 folder of 3D files must be `/data/assets`. In the container, `localhost` is the container itself, so give `broker:`
-and `postgres:` an address that it can reach.
+and `postgres:` an address that it can reach. To build the image yourself, run `docker build -t gemel .` in a clone.
 
 ## Your own twin
 
 Copy `gemel.example.yaml`, which describes every option, to `gemel.yaml`, and write your building model after
 `examples/building.yaml`. Gemel creates the entities of the model at startup and keeps the ones already stored: to
-change the place or the parent of a stored entity, start from a new database. The commands below are for a POSIX shell; on Windows, use Git Bash.
+change the place or the parent of a stored entity, start from a new database. The commands below
+are for a POSIX shell; on Windows, use Git Bash.
 
 **MQTT.** The example config maps the topic `sensors/k205/temperature`. Start a broker such as
 [Mosquitto](https://mosquitto.org/download/) on port 1883, then Gemel:

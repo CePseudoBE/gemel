@@ -4,7 +4,7 @@ All notable changes to Gemel are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-12-16
 
 Milestone M4: first stable release.
 
@@ -22,7 +22,8 @@ Milestone M4: first stable release.
 - `GET /healthz` and `GET /readyz`.
 - `core.Threshold`, `core.Subscription`, `core.Locate` and `core.CanSubscribe`; the `bus` port with its contract
   suite; `store.EntityLister` and `store.SubscriptionStore`. The databases get one new table at startup.
-- `examples/quickstart.yaml`, a Dockerfile, `scripts/release.sh`, and the API reference in `docs/api.md`.
+- Release archives for Linux, macOS and Windows, and the image `ghcr.io/cepseudobe/gemel` for amd64 and arm64.
+- `examples/quickstart.yaml`, and the API reference in `docs/api.md`.
 
 ### Changed
 
