@@ -1,0 +1,54 @@
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  archives:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: scripts/release.sh "${GITHUB_REF_NAME#v}"
+      - name: Take the notes from the changelog
+        run: |
+          awk -v heading="## [${GITHUB_REF_NAME#v}] - " '
+            /^## / { found = index($0, heading) == 1 && !/Unreleased/; next }
+            found' CHANGELOG.md > notes.md
+          grep -q . notes.md || { echo "CHANGELOG.md has no dated entry for $GITHUB_REF_NAME" >&2; exit 1; }
+      # A draft, so that a person reads it before it is public.
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md dist/*.tar.gz dist/checksums.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  image:
+    needs: archives
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: docker buildx create --use
+      - run: |
+          version=${GITHUB_REF_NAME#v}
+          docker buildx build --push --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="$version" --build-arg COMMIT="$(git rev-parse --short HEAD)" \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.licenses=Apache-2.0 \
+            --tag "ghcr.io/cepseudobe/gemel:$version" --tag ghcr.io/cepseudobe/gemel:latest .
