@@ -4,6 +4,17 @@ All notable changes to Gemel are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- Build with Go 1.27.5, which fixes GO-2026-7038, GO-2026-7049, GO-2026-7051 and GO-2026-7052
+  in `encoding/json` and `net/http`.
+
+### Changed
+
+- Update the MQTT client to 1.5.2, which fixes a race on reconnect, and the SQLite driver to 1.63.0.
+
 ## [0.3.0] - 2026-11-21
 
 Milestone M2: ingestion.
