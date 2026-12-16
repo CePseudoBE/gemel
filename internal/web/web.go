@@ -6,14 +6,17 @@ import (
 	"net/http"
 )
 
-//go:embed index.html app.js
+//go:embed index.html app.css app.js chart.js icon.svg
 var files embed.FS
 
-// Handler serves the viewer page at / and its script at /app.js.
+// Handler serves the viewer page at / and the files it loads.
 func Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", serveFile("index.html", "text/html; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", serveFile("app.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /chart.js", serveFile("chart.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /app.css", serveFile("app.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /icon.svg", serveFile("icon.svg", "image/svg+xml"))
 	return mux
 }
 

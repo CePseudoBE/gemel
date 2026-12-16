@@ -20,6 +20,9 @@ func TestHandler(t *testing.T) {
 	}{
 		{"page", http.MethodGet, "/", http.StatusOK, "text/html", `<script src="/app.js"`},
 		{"script", http.MethodGet, "/app.js", http.StatusOK, "text/javascript", "/ngsi-ld/v1/entities/"},
+		{"chart", http.MethodGet, "/chart.js", http.StatusOK, "text/javascript", "drawChart"},
+		{"style", http.MethodGet, "/app.css", http.StatusOK, "text/css", "#chart"},
+		{"icon", http.MethodGet, "/icon.svg", http.StatusOK, "image/svg+xml", "<svg"},
 		{"index file is not a route", http.MethodGet, "/index.html", http.StatusNotFound, "", ""},
 		{"unknown path", http.MethodGet, "/other", http.StatusNotFound, "", ""},
 		{"post on page", http.MethodPost, "/", http.StatusMethodNotAllowed, "", ""},

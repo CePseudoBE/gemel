@@ -3,20 +3,64 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Gemel</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<h1>Gemel</h1>
-<form method="get" action="/">
-  <label for="id">Entity ID</label>
-  <input id="id" name="id" size="40" placeholder="urn:ngsi-ld:Room:k205">
-  <button type="submit">Show</button>
-</form>
-<p id="status"></p>
-<table>
-  <thead><tr><th>Property</th><th>Value</th><th>Unit</th><th>Observed at</th></tr></thead>
-  <tbody id="properties"></tbody>
-</table>
+<header>
+  <h1>Gemel</h1>
+  <p id="connection" role="status">Connecting</p>
+</header>
+<div class="layout">
+  <nav aria-label="Entities">
+    <label for="filter">Find an entity</label>
+    <input id="filter" type="search" autocomplete="off">
+    <p id="list-status" role="status"></p>
+    <div id="tree"></div>
+  </nav>
+  <main>
+    <p id="message" role="status">Choose an entity.</p>
+    <article id="entity" hidden>
+      <h2 id="entity-name"></h2>
+      <p id="entity-id"></p>
+      <p id="place"></p>
+      <div class="scroll">
+        <table>
+          <caption>Current values</caption>
+          <thead><tr><th scope="col">Property</th><th scope="col">Value</th><th scope="col">Observed</th></tr></thead>
+          <tbody id="properties"></tbody>
+        </table>
+      </div>
+      <section id="history" aria-labelledby="history-title" hidden>
+        <div class="history-head">
+          <h3 id="history-title"></h3>
+          <label>Period
+            <select id="period">
+              <option value="1">24 hours</option>
+              <option value="7">7 days</option>
+              <option value="30">30 days</option>
+              <option value="365">1 year</option>
+            </select>
+          </label>
+        </div>
+        <p id="history-note"></p>
+        <div id="chart"></div>
+        <details>
+          <summary>Values as a table</summary>
+          <div class="scroll">
+            <table>
+              <thead id="points-head"></thead>
+              <tbody id="points"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+    </article>
+  </main>
+</div>
+<script src="/chart.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

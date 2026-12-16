@@ -1,0 +1,91 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f6f7f7, #121414);
+  --surface: light-dark(#ffffff, #191919);
+  --text: light-dark(#191919, #efefef);
+  --muted: light-dark(#5c6262, #a3a9a9);
+  --line: light-dark(#dfe3e3, #303535);
+  --series: light-dark(#257de0, #338ced);
+  --selected: light-dark(#e6effa, #1d2b3b);
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 15px/1.5 system-ui, sans-serif;
+}
+
+header {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  padding: .6rem 1.25rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+h1 { margin: 0; font-size: 1.1rem; }
+h2 { margin: 0; font-size: 1.5rem; line-height: 1.25; overflow-wrap: anywhere; }
+h3 { margin: 0; font-size: 1.05rem; }
+p { margin: 0; }
+#connection, #list-status, #entity-id, #place, #history-note { color: var(--muted); font-size: .87rem; }
+#entity-id { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+
+.layout { display: grid; grid-template-columns: minmax(15rem, 21rem) minmax(0, 1fr); min-height: calc(100vh - 3rem); }
+nav { padding: 1rem 1.25rem; border-right: 1px solid var(--line); background: var(--surface); }
+main { padding: 1.5rem; max-width: 62rem; }
+
+input, select, button { font: inherit; color: inherit; }
+input, select { background: var(--surface); border: 1px solid var(--muted); border-radius: 4px; padding: .35rem .5rem; }
+nav label { font-size: .87rem; color: var(--muted); }
+nav input { width: 100%; margin-bottom: .5rem; }
+
+#tree ul { list-style: none; margin: 0; padding-left: 1.1rem; }
+#tree > ul { padding-left: 0; }
+#tree summary { cursor: pointer; }
+#tree .leaf { padding-left: 1.05rem; }
+#tree a { display: inline-block; max-width: calc(100% - 1.4rem); padding: .2rem .4rem; border-radius: 4px; color: inherit; text-decoration: none; overflow-wrap: anywhere; vertical-align: top; }
+#tree a:hover { text-decoration: underline; }
+#tree a[aria-current] { background: var(--selected); font-weight: 600; }
+#tree small { color: var(--muted); font-weight: 400; }
+
+:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
+
+#place { margin: .25rem 0 1.25rem; }
+#place a, main a { color: var(--series); }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+caption { text-align: left; font-weight: 600; padding-bottom: .25rem; }
+th, td { text-align: left; padding: .45rem .75rem .45rem 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+thead th { font-size: .82rem; font-weight: 500; color: var(--muted); }
+tbody th { font-weight: 400; }
+td { font-variant-numeric: tabular-nums; }
+tbody button { background: none; border: 0; padding: 0; color: var(--series); text-align: left; text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; }
+tbody button[aria-pressed="true"] { font-weight: 600; text-decoration: none; }
+
+#history { margin-top: 2rem; }
+.history-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; }
+.history-head h3 { overflow-wrap: anywhere; }
+details { margin-top: .75rem; }
+details > .scroll { max-height: 24rem; overflow-y: auto; }
+
+#chart { margin-top: .75rem; min-height: 16rem; }
+#chart svg { display: block; width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; touch-action: pan-y; }
+#chart text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+#chart .grid { stroke: var(--line); }
+#chart .series { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+#chart .band { fill: var(--series); opacity: .14; }
+#chart .crosshair { stroke: var(--muted); }
+#chart .dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
+#chart .tip rect { fill: var(--surface); stroke: var(--muted); }
+#chart .tip text { fill: var(--text); }
+
+@media (max-width: 44rem) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  nav { border-right: 0; border-bottom: 1px solid var(--line); }
+  #tree { max-height: 40vh; overflow-y: auto; }
+  main { padding: 1.25rem; }
+}
