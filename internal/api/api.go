@@ -45,42 +45,86 @@ type problem struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// GrantsFunc returns what the sender of a request may read, or false when the sender is unknown.
+type GrantsFunc func(*http.Request) ([]core.Grant, bool)
+
 type handler struct {
 	entities store.EntityStore
 	history  store.HistoryStore
+	grantsOf GrantsFunc
 	logger   *slog.Logger
 	// historySlots bounds concurrent history queries, which share the store with ingest writes.
 	historySlots chan struct{}
 }
 
-// New returns a handler for the NGSI-LD routes backed by entities and their history.
-func New(entities store.EntityStore, history store.HistoryStore, logger *slog.Logger) http.Handler {
-	h := handler{entities: entities, history: history, logger: logger, historySlots: make(chan struct{}, maxHistoryQueries)}
+// New returns a handler for the NGSI-LD routes backed by entities and their history; a nil grantsOf opens them to everyone.
+func New(entities store.EntityStore, history store.HistoryStore, grantsOf GrantsFunc, logger *slog.Logger) http.Handler {
+	h := handler{
+		entities: entities, history: history, grantsOf: grantsOf, logger: logger,
+		historySlots: make(chan struct{}, maxHistoryQueries),
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /ngsi-ld/v1/entities/{id}", h.getEntity)
-	mux.HandleFunc("GET /ngsi-ld/v1/temporal/entities/{id}", h.getTemporalEntity)
+	mux.HandleFunc("GET /ngsi-ld/v1/entities/{id}", h.forEntity(h.getEntity))
+	mux.HandleFunc("GET /ngsi-ld/v1/temporal/entities/{id}", h.forEntity(h.getTemporalEntity))
 	return mux
 }
 
-func (h handler) getEntity(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	id, err := core.ParseEntityID(r.PathValue("id"))
-	if err != nil {
-		h.writeJSON(ctx, w, http.StatusBadRequest, problem{
-			Type:   problemTypeBase + "BadRequestData",
-			Title:  "Invalid entity ID",
-			Detail: "entity ID must be urn:ngsi-ld:<Type>:<id>",
-		})
-		return
+// forEntity calls next only for an entity that the sender may read; any other one looks missing.
+func (h handler) forEntity(next func(http.ResponseWriter, *http.Request, core.EntityID)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		var grants []core.Grant
+		if h.grantsOf != nil {
+			var known bool
+			if grants, known = h.grantsOf(r); !known {
+				w.Header().Set("WWW-Authenticate", "Bearer")
+				h.writeJSON(ctx, w, http.StatusUnauthorized, problem{Type: "about:blank", Title: "Login or API key required"})
+				return
+			}
+		}
+		id, err := core.ParseEntityID(r.PathValue("id"))
+		if err != nil {
+			h.writeJSON(ctx, w, http.StatusBadRequest, problem{
+				Type:   problemTypeBase + "BadRequestData",
+				Title:  "Invalid entity ID",
+				Detail: "entity ID must be urn:ngsi-ld:<Type>:<id>",
+			})
+			return
+		}
+		if h.grantsOf != nil {
+			allowed, err := core.CanRead(grants, id, h.parentOf(ctx))
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				h.logger.ErrorContext(ctx, "check access", "id", id.String(), "err", err)
+				h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)
+				return
+			}
+			if !allowed {
+				h.writeJSON(ctx, w, http.StatusNotFound, notFound(id))
+				return
+			}
+		}
+		next(w, r, id)
 	}
+}
+
+func (h handler) parentOf(ctx context.Context) func(core.EntityID) (core.EntityID, bool, error) {
+	return func(id core.EntityID) (core.EntityID, bool, error) {
+		entity, err := h.entities.Get(ctx, id)
+		parent, ok := entity.Relationships[core.IsPartOf]
+		return parent, ok, err
+	}
+}
+
+func notFound(id core.EntityID) problem {
+	return problem{Type: problemTypeBase + "ResourceNotFound", Title: "Entity not found", Detail: id.String()}
+}
+
+func (h handler) getEntity(w http.ResponseWriter, r *http.Request, id core.EntityID) {
+	ctx := r.Context()
 	entity, err := h.entities.Get(ctx, id)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		h.writeJSON(ctx, w, http.StatusNotFound, problem{
-			Type:   problemTypeBase + "ResourceNotFound",
-			Title:  "Entity not found",
-			Detail: id.String(),
-		})
+		h.writeJSON(ctx, w, http.StatusNotFound, notFound(id))
 	case err != nil:
 		h.logger.ErrorContext(ctx, "get entity", "id", id.String(), "err", err)
 		h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)
@@ -141,6 +185,8 @@ func (h handler) writeJSON(ctx context.Context, w http.ResponseWriter, status in
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// What one person may read must not reach another through a shared cache.
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
 		h.logger.ErrorContext(ctx, "write response", "err", err)

@@ -111,7 +111,7 @@ func parseSource(r io.Reader, lookupEnv func(string) (string, bool)) (gemel.Sour
 		if errors.Is(err, io.EOF) {
 			return gemel.Source{}, fmt.Errorf("%w: empty", gemel.ErrInvalidConfig)
 		}
-		return gemel.Source{}, fmt.Errorf("%w: %w", gemel.ErrInvalidConfig, err)
+		return gemel.Source{}, fmt.Errorf("%w: %w", gemel.ErrInvalidConfig, hideKeys(err))
 	}
 	if err := decoder.Decode(new(sourceFile)); !errors.Is(err, io.EOF) {
 		return gemel.Source{}, fmt.Errorf("%w: more than one YAML document", gemel.ErrInvalidConfig)

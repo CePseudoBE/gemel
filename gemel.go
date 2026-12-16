@@ -16,6 +16,7 @@ import (
 
 	"github.com/CePseudoBE/gemel/core"
 	"github.com/CePseudoBE/gemel/internal/api"
+	"github.com/CePseudoBE/gemel/internal/auth"
 	"github.com/CePseudoBE/gemel/internal/ingest"
 	"github.com/CePseudoBE/gemel/internal/store/postgres"
 	"github.com/CePseudoBE/gemel/internal/store/sqlite"
@@ -228,6 +229,48 @@ func (cfg Config) targets() []target {
 	return targets
 }
 
+// User logs in with a name and the hash of a password, written by "gemel hash-password".
+type User = auth.User
+
+// APIKey lets a script read with "Authorization: Bearer <Token>".
+type APIKey = auth.APIKey
+
+// OIDC lets people log in through an OpenID Connect provider.
+type OIDC = auth.OIDC
+
+// Auth lists who may read entities and their history; each needs at least one grant.
+type Auth struct {
+	// PublicURL is the address users type, such as "https://twin.example.org"; http is accepted only for localhost.
+	PublicURL string
+	Users     []User
+	// APIKeys have tokens of at least 16 characters without spaces, which are never logged.
+	APIKeys []APIKey
+	OIDC    *OIDC
+}
+
+// newAuth returns nil when cfg has no Auth, which leaves the API open.
+func (cfg Config) newAuth(now func() time.Time, logger *slog.Logger) (*auth.Auth, error) {
+	if cfg.Auth == nil {
+		return nil, nil
+	}
+	for _, k := range cfg.Auth.APIKeys {
+		if err := ingest.ValidateToken(k.Token); err != nil {
+			return nil, fmt.Errorf("%w: API key %q: %w", ErrInvalidConfig, k.Name, err)
+		}
+		if k.Token == cfg.StatusToken {
+			return nil, fmt.Errorf("%w: API key %q has the status token", ErrInvalidConfig, k.Name)
+		}
+	}
+	a, err := auth.New(auth.Config{
+		PublicURL: cfg.Auth.PublicURL, Users: cfg.Auth.Users, APIKeys: cfg.Auth.APIKeys, OIDC: cfg.Auth.OIDC,
+		Now: now, Logger: logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+	}
+	return a, nil
+}
+
 // Config describes the store, the inputs and the entities Gemel serves.
 type Config struct {
 	// SQLitePath is the database file, created if missing; set either SQLitePath or PostgresURL.
@@ -249,6 +292,9 @@ type Config struct {
 	// StatusToken, when set, serves GET /api/sources to requests with "Authorization: Bearer <StatusToken>";
 	// without it the endpoint does not exist. It is at least 16 characters without spaces and is never logged.
 	StatusToken string
+	// Auth restricts who may read; nil leaves entities and history open to everyone who can reach the server.
+	// With Auth, GET /api/sources also answers admins of the whole twin.
+	Auth *Auth
 	// Collectors maps a name, unique among sources and collectors, to custom Go code that brings data in.
 	Collectors map[string]Collector
 	// Logger defaults to slog.Default() when nil.
@@ -273,9 +319,12 @@ type Gemel struct {
 	collectors []ingest.CollectorConfig
 	// push is nil when no source is pushed to.
 	push http.Handler
-	// status is nil when no status token is set.
+	// status is nil when neither a status token nor auth is set.
 	status   http.Handler
 	statuses []*ingest.Status
+	// auth and login are nil when the API is open.
+	auth  *auth.Auth
+	login http.Handler
 }
 
 func (cfg Config) validate(now time.Time) error {
@@ -402,6 +451,10 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	access, err := cfg.newAuth(now, logger)
+	if err != nil {
+		return nil, err
+	}
 	entities, err := openStore(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -418,14 +471,54 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	if err := checkTargetsAgainstStore(ctx, entities, cfg.targets()); err != nil {
 		return nil, errors.Join(err, entities.Close())
 	}
-	g := &Gemel{store: entities, logger: logger}
-	if err := g.wireInputs(cfg, now); err != nil {
+	g := &Gemel{store: entities, logger: logger, auth: access}
+	if err := errors.Join(g.wireInputs(cfg, now), g.wireAccess(cfg.StatusToken)); err != nil {
 		return nil, errors.Join(err, entities.Close())
 	}
 	return g, nil
 }
 
-// wireInputs builds the collectors, the push and status handlers and their statuses from a validated cfg.
+// wireAccess builds the login and status handlers; call it after wireInputs, which registers the statuses.
+func (g *Gemel) wireAccess(statusToken string) error {
+	status := ingest.StatusHandler(g.statuses)
+	if statusToken != "" {
+		withToken, err := ingest.RequireBearer(statusToken, status)
+		if err != nil {
+			return fmt.Errorf("%w: status token: %w", ErrInvalidConfig, err)
+		}
+		g.status = withToken
+	}
+	if g.auth == nil {
+		return nil
+	}
+	login, err := g.auth.Handler()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+	}
+	g.login = login
+	g.status = forAdmins(g.auth, status, g.status)
+	return nil
+}
+
+// forAdmins serves next to admins of the whole twin and leaves unknown senders to withToken, if any.
+func forAdmins(a *auth.Auth, next, withToken http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		identity, known := a.Identify(r)
+		switch {
+		case known && core.CanReadSources(identity.Grants):
+			next.ServeHTTP(w, r)
+		case known:
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case withToken != nil:
+			withToken.ServeHTTP(w, r)
+		default:
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}
+	})
+}
+
+// wireInputs builds the collectors, the push handler and their statuses from a validated cfg.
 func (g *Gemel) wireInputs(cfg Config, now func() time.Time) error {
 	mappings := make(map[string]ingest.Mapping, len(cfg.Mappings))
 	for _, m := range cfg.Mappings {
@@ -470,13 +563,6 @@ func (g *Gemel) wireInputs(cfg Config, now func() time.Time) error {
 			Name: name, Collect: c.Collect,
 			Store: g.store, History: g.store, Now: now, Logger: g.logger, Status: g.newStatus(name, "collector"),
 		})
-	}
-	if cfg.StatusToken != "" {
-		status, err := ingest.RequireBearer(cfg.StatusToken, ingest.StatusHandler(g.statuses))
-		if err != nil {
-			return fmt.Errorf("%w: status token: %w", ErrInvalidConfig, err)
-		}
-		g.status = status
 	}
 	if cfg.usesMQTT() {
 		g.mqtt = &ingest.Config{
@@ -574,12 +660,19 @@ func warnIfChanged(ctx context.Context, entities store.EntityStore, model core.E
 	return nil
 }
 
-// Serve runs the HTTP API and push ingest on l, the MQTT ingest, every pull source and every collector until ctx is cancelled or one of them fails.
-func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+func (g *Gemel) routes() http.Handler {
 	routes := http.NewServeMux()
-	routes.Handle("/ngsi-ld/", api.New(g.store, g.store, g.logger))
+	var grantsOf api.GrantsFunc
+	if g.auth != nil {
+		grantsOf = func(r *http.Request) ([]core.Grant, bool) {
+			identity, known := g.auth.Identify(r)
+			return identity.Grants, known
+		}
+		routes.Handle("/login", g.login)
+		routes.Handle("/login/", g.login)
+		routes.Handle("/logout", g.login)
+	}
+	routes.Handle("/ngsi-ld/", api.New(g.store, g.store, grantsOf, g.logger))
 	if g.push != nil {
 		routes.Handle("POST /ingest/{source}", g.push)
 	}
@@ -587,8 +680,18 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 		routes.Handle("GET /api/sources", g.status)
 	}
 	routes.Handle("/", web.Handler())
+	return routes
+}
+
+// Serve runs the HTTP API and push ingest on l, the MQTT ingest, every pull source and every collector until ctx is cancelled or one of them fails.
+func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if addr, ok := l.Addr().(*net.TCPAddr); g.auth == nil && ok && !addr.IP.IsLoopback() {
+		g.logger.WarnContext(ctx, "no auth is configured: anyone who can reach this address reads every entity", "addr", addr.String())
+	}
 	server := &http.Server{
-		Handler:           routes,
+		Handler:           g.routes(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 
@@ -22,6 +25,7 @@ type fileConfig struct {
 	Broker      string          `yaml:"broker"`
 	ClientID    string          `yaml:"clientID"`
 	StatusToken string          `yaml:"statusToken"`
+	Auth        *authFile       `yaml:"auth"`
 	Entities    []core.EntityID `yaml:"entities"`
 	Model       string          `yaml:"model"`
 	Sources     []string        `yaml:"sources"`
@@ -40,16 +44,42 @@ type config struct {
 	Gemel       gemel.Config
 }
 
+var (
+	keyError  = regexp.MustCompile(`(?s)^(line \d+): (?:field|mapping key) (.*) (?:not found in|already) .*$`)
+	plainName = regexp.MustCompile(`^"?[A-Za-z]{1,15}"?$`)
+)
+
+// hideKeys drops unusual key names from a YAML error: a forgotten space, as in "token:secret", makes the secret a key.
+func hideKeys(err error) error {
+	typeError, ok := errors.AsType[*yaml.TypeError](err)
+	if !ok {
+		return err
+	}
+	lines := make([]string, 0, len(typeError.Errors))
+	for _, line := range typeError.Errors {
+		if match := keyError.FindStringSubmatch(line); match != nil {
+			name := "(hidden, is a space missing after a colon?)"
+			if plainName.MatchString(match[2]) {
+				name = match[2]
+			}
+			line = match[1] + ": unknown or repeated key " + name
+		}
+		lines = append(lines, line)
+	}
+	return errors.New(strings.Join(lines, "; "))
+}
+
 // parseConfig decodes the YAML config; entity IDs are checked by core.EntityID's UnmarshalText.
 func parseConfig(r io.Reader) (config, error) {
-	decoder := yaml.NewDecoder(r)
+	var raw bytes.Buffer
+	decoder := yaml.NewDecoder(io.TeeReader(r, &raw))
 	decoder.KnownFields(true)
 	var file fileConfig
 	if err := decoder.Decode(&file); err != nil {
 		if errors.Is(err, io.EOF) {
 			return config{}, fmt.Errorf("%w: empty", errInvalidConfigFile)
 		}
-		return config{}, fmt.Errorf("%w: %w", errInvalidConfigFile, err)
+		return config{}, fmt.Errorf("%w: %w", errInvalidConfigFile, hideKeys(err))
 	}
 	if err := decoder.Decode(new(fileConfig)); !errors.Is(err, io.EOF) {
 		return config{}, fmt.Errorf("%w: more than one YAML document", errInvalidConfigFile)
@@ -59,6 +89,10 @@ func parseConfig(r io.Reader) (config, error) {
 	}
 	if slices.Contains(file.Sources, "") {
 		return config{}, fmt.Errorf("%w: empty source path", errInvalidConfigFile)
+	}
+	auth, err := parseAuth(file.Auth, raw.Bytes())
+	if err != nil {
+		return config{}, err
 	}
 	mappings := make([]gemel.Mapping, 0, len(file.Mappings))
 	for _, m := range file.Mappings {
@@ -74,6 +108,7 @@ func parseConfig(r io.Reader) (config, error) {
 			BrokerURL:   file.Broker,
 			ClientID:    file.ClientID,
 			StatusToken: file.StatusToken,
+			Auth:        auth,
 			Entities:    file.Entities,
 			Mappings:    mappings,
 		},

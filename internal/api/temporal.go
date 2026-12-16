@@ -41,7 +41,7 @@ type temporalQuery struct {
 	methods    []string
 }
 
-func (h handler) getTemporalEntity(w http.ResponseWriter, r *http.Request) {
+func (h handler) getTemporalEntity(w http.ResponseWriter, r *http.Request, id core.EntityID) {
 	ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
 	defer cancel()
 	select {
@@ -52,11 +52,6 @@ func (h handler) getTemporalEntity(w http.ResponseWriter, r *http.Request) {
 		h.writeJSON(ctx, w, http.StatusServiceUnavailable, problem{
 			Type: "about:blank", Title: "Too many history queries", Detail: "retry in a moment",
 		})
-		return
-	}
-	id, err := core.ParseEntityID(r.PathValue("id"))
-	if err != nil {
-		h.writeJSON(ctx, w, http.StatusBadRequest, badRequest("entity ID must be urn:ngsi-ld:<Type>:<id>"))
 		return
 	}
 	q, err := parseTemporalQuery(r.URL.Query())
@@ -77,9 +72,7 @@ func (h handler) getTemporalEntity(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errTooManyPoints):
 		h.writeJSON(ctx, w, http.StatusBadRequest, badRequest(err.Error()))
 	case errors.Is(err, store.ErrNotFound):
-		h.writeJSON(ctx, w, http.StatusNotFound, problem{
-			Type: problemTypeBase + "ResourceNotFound", Title: "Entity not found", Detail: id.String(),
-		})
+		h.writeJSON(ctx, w, http.StatusNotFound, notFound(id))
 	default:
 		h.logger.ErrorContext(ctx, "read history", "id", id.String(), "err", err)
 		h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)

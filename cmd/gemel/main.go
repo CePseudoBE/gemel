@@ -121,6 +121,11 @@ func loadConfig(path string, now time.Time, lookupEnv func(string) (string, bool
 	if cfg.Gemel.PostgresURL, err = expandSetting(cfg.Gemel.PostgresURL, lookupEnv); err != nil {
 		return config{}, fmt.Errorf("load config %s: postgres: %w", path, err)
 	}
+	if cfg.Gemel.Auth != nil {
+		if err := expandAuth(cfg.Gemel.Auth, lookupEnv); err != nil {
+			return config{}, fmt.Errorf("load config %s: %w", path, err)
+		}
+	}
 	for _, sourcePath := range cfg.SourcePaths {
 		source, err := loadSource(besideConfig(path, sourcePath), lookupEnv)
 		if err != nil {

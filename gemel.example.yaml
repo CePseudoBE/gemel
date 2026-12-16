@@ -34,6 +34,32 @@ model: examples/building.yaml
 # token of at least 16 characters (openssl rand -hex 32); ${NAME} reads it from the environment.
 # statusToken: ${GEMEL_STATUS_TOKEN}
 
+# Optional: who may read entities and their history. Without it, everyone who can reach the address above can.
+# publicURL is the address people type: https through a reverse proxy, or http://localhost:8080.
+# Each person, key or group has grants: "viewer" reads, "admin" also reads GET /api/sources.
+# "under" limits a grant to one entity and everything that is part of it; without it, the grant covers the whole twin.
+# Grants are read at login, so a change at the OIDC provider applies after at most 12 hours.
+# auth:
+#   publicURL: https://twin.example.org
+#   users:
+#     - name: ada
+#       passwordHash: ${ADA_PASSWORD_HASH}    # written by: gemel hash-password
+#       grants: [{role: admin}]
+#   apiKeys:                                  # sent as "Authorization: Bearer <token>"
+#     - name: export
+#       token: ${EXPORT_TOKEN}                # at least 16 characters: openssl rand -hex 32
+#       grants: [{role: viewer, under: "urn:ngsi-ld:Floor:2"}]
+#   oidc:                                     # allow the callback https://twin.example.org/login/oidc/callback
+#     issuer: https://login.example.org
+#     clientID: gemel
+#     clientSecret: ${OIDC_CLIENT_SECRET}
+#     scopes: [groups]                        # only if the provider needs it to send groups
+#     groupsClaim: groups
+#     users:                                  # a verified email, or the "sub" claim
+#       ada@example.org: [{role: admin}]
+#     groups:
+#       floor-2-staff: [{role: viewer, under: "urn:ngsi-ld:Floor:2"}]
+
 # Optional source files, one per input, resolved from the folder of this config file.
 # A source reads several properties from each JSON payload of one MQTT topic or one HTTP API:
 #   name: weather

@@ -35,6 +35,10 @@ async function errorMessage(response) {
 async function refresh() {
   try {
     const response = await fetch("/ngsi-ld/v1/entities/" + encodeURIComponent(id));
+    if (response.status === 401) {
+      location.assign("/login");
+      return;
+    }
     if (!response.ok) {
       statusLine.textContent = await errorMessage(response);
       rows.replaceChildren();

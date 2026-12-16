@@ -205,7 +205,7 @@ func TestGetTemporalEntity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			handler := api.New(&fakeStore{}, tt.history, slog.New(slog.NewTextHandler(&logs, nil)))
+			handler := api.New(&fakeStore{}, tt.history, nil, slog.New(slog.NewTextHandler(&logs, nil)))
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
 
@@ -268,7 +268,7 @@ func (b *blockingHistory) Range(ctx context.Context, _ core.EntityID, _ string, 
 
 func TestGetTemporalEntityLimitsConcurrentQueries(t *testing.T) {
 	history := &blockingHistory{entered: make(chan struct{}), release: make(chan struct{})}
-	handler := api.New(&fakeStore{}, history, slog.New(slog.DiscardHandler))
+	handler := api.New(&fakeStore{}, history, nil, slog.New(slog.DiscardHandler))
 	url := "/ngsi-ld/v1/temporal/entities/urn:ngsi-ld:Room:K2.05?timerel=between&timeAt=2026-01-01T10:00:00Z&endTimeAt=2026-01-01T11:00:00Z&attrs=co2"
 	serve := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
