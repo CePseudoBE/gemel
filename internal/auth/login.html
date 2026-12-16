@@ -8,6 +8,12 @@
 <body>
 <h1>Log in to Gemel</h1>
 {{with .Error}}<p role="alert">{{.}}</p>{{end}}
+{{with .Name}}
+<form method="post" action="/logout">
+  <p>You are logged in as {{.}}. <button type="submit">Log out</button></p>
+</form>
+{{end}}
+{{if .OIDC}}<p><a href="/login/oidc">Log in with your organization</a></p>{{end}}
 {{if .Passwords}}
 <form method="post" action="/login">
   <p><label for="name">Name</label> <input id="name" name="name" autocomplete="username" required autofocus></p>

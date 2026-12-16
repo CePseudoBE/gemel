@@ -57,8 +57,10 @@ type Config struct {
 	PublicURL string
 	Users     []User
 	APIKeys   []APIKey
-	Now       func() time.Time
-	Logger    *slog.Logger
+	// OIDC is nil without a login provider.
+	OIDC   *OIDC
+	Now    func() time.Time
+	Logger *slog.Logger
 }
 
 type account struct {
@@ -73,6 +75,7 @@ type Auth struct {
 	sessions       *sessions
 	passwordChecks chan struct{}
 	publicURL      *url.URL
+	oidc           *oidcLogin
 	logger         *slog.Logger
 }
 
@@ -82,8 +85,8 @@ func New(cfg Config) (*Auth, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(cfg.Users) == 0 && len(cfg.APIKeys) == 0 {
-		return nil, fmt.Errorf("%w: no users or API keys", ErrInvalidConfig)
+	if len(cfg.Users) == 0 && len(cfg.APIKeys) == 0 && cfg.OIDC == nil {
+		return nil, fmt.Errorf("%w: no users, API keys or OIDC provider", ErrInvalidConfig)
 	}
 	a := &Auth{
 		users:          make(map[string]account, len(cfg.Users)),
@@ -92,6 +95,11 @@ func New(cfg Config) (*Auth, error) {
 		passwordChecks: make(chan struct{}, maxPasswordChecks),
 		publicURL:      publicURL,
 		logger:         cfg.Logger,
+	}
+	if cfg.OIDC != nil {
+		if a.oidc, err = newOIDCLogin(*cfg.OIDC, publicURL, cfg.Now); err != nil {
+			return nil, err
+		}
 	}
 	for _, u := range cfg.Users {
 		if err := validateIdentity(u.Name, u.Grants); err != nil {
@@ -123,21 +131,26 @@ func New(cfg Config) (*Auth, error) {
 
 func parsePublicURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || *u != (url.URL{Scheme: u.Scheme, Host: u.Host}) ||
-		u.Scheme != "https" && (u.Scheme != "http" || !isLoopback(u.Hostname())) {
+	if err != nil || !isPrivate(u) || *u != (url.URL{Scheme: u.Scheme, Host: u.Host}) {
 		return nil, fmt.Errorf("%w: public URL must be like https://twin.example.org, without a path; http works only for localhost", ErrInvalidConfig)
 	}
 	return u, nil
 }
 
-func isLoopback(host string) bool {
-	return host == "localhost" || net.ParseIP(host).IsLoopback()
+// isPrivate reports whether nobody on the network can read what is sent to u.
+func isPrivate(u *url.URL) bool {
+	host := u.Hostname()
+	return u.Scheme == "https" && host != "" || u.Scheme == "http" && (host == "localhost" || net.ParseIP(host).IsLoopback())
 }
 
 func validateIdentity(name string, grants []core.Grant) error {
 	if name == "" || len(name) > maxNameLen || strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return fmt.Errorf("%w: name must be 1 to %d printable bytes", ErrInvalidConfig, maxNameLen)
 	}
+	return validateGrants(grants)
+}
+
+func validateGrants(grants []core.Grant) error {
 	if len(grants) == 0 {
 		return fmt.Errorf("%w: no grants", ErrInvalidConfig)
 	}
@@ -169,14 +182,14 @@ func (a *Auth) Identify(r *http.Request) (Identity, bool) {
 // sessionCookie has the __Host- prefix so that a sibling subdomain cannot plant a session.
 const sessionCookie = "__Host-gemel-session"
 
-func setSessionCookie(w http.ResponseWriter, value string, maxAge int) {
+func setCookie(w http.ResponseWriter, name, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: value, Path: "/", MaxAge: maxAge,
+		Name: name, Value: value, Path: "/", MaxAge: maxAge,
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	})
 }
 
-// Handler serves GET and POST /login and POST /logout, and refuses forms sent by other sites.
+// Handler serves /login, the OIDC routes below it and POST /logout, and refuses forms sent by other sites.
 func (a *Auth) Handler() (http.Handler, error) {
 	protection := http.NewCrossOriginProtection()
 	// Behind a proxy that rewrites Host, the Origin header matches only the public URL.
@@ -187,6 +200,10 @@ func (a *Auth) Handler() (http.Handler, error) {
 	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) { a.writeLogin(w, r, http.StatusOK, "") })
 	mux.HandleFunc("POST /login", a.login)
 	mux.HandleFunc("POST /logout", a.logout)
+	if a.oidc != nil {
+		mux.HandleFunc("GET /login/oidc", a.startOIDC)
+		mux.HandleFunc("GET /login/oidc/callback", a.finishOIDC)
+	}
 	return protection.Handler(mux), nil
 }
 
@@ -201,10 +218,13 @@ func (a *Auth) writeLogin(w http.ResponseWriter, r *http.Request, status int, me
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
+	identity, _ := a.Identify(r)
 	data := struct {
 		Error     string
+		Name      string
 		Passwords bool
-	}{Error: message, Passwords: len(a.users) > 0}
+		OIDC      bool
+	}{Error: message, Name: identity.Name, Passwords: len(a.users) > 0, OIDC: a.oidc != nil}
 	if err := loginPage.Execute(w, data); err != nil {
 		a.logger.ErrorContext(r.Context(), "write login page", "err", err)
 	}
@@ -232,7 +252,7 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 
 func (a *Auth) startSession(w http.ResponseWriter, r *http.Request, identity Identity) {
 	a.endSession(r)
-	setSessionCookie(w, a.sessions.create(identity), int(sessionTTL.Seconds()))
+	setCookie(w, sessionCookie, a.sessions.create(identity), int(sessionTTL.Seconds()))
 	a.logger.InfoContext(r.Context(), "login", "name", identity.Name)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -266,6 +286,6 @@ func (a *Auth) endSession(r *http.Request) {
 
 func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
 	a.endSession(r)
-	setSessionCookie(w, "", -1)
+	setCookie(w, sessionCookie, "", -1)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }

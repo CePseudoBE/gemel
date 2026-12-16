@@ -48,9 +48,14 @@ func validConfig(t *testing.T) auth.Config {
 
 func newHarness(t *testing.T, publicURL string) *harness {
 	t.Helper()
-	h := &harness{now: time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)}
 	cfg := validConfig(t)
 	cfg.PublicURL = publicURL
+	return newHarnessWith(t, cfg)
+}
+
+func newHarnessWith(t *testing.T, cfg auth.Config) *harness {
+	t.Helper()
+	h := &harness{now: time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)}
 	cfg.Now = func() time.Time { return h.now }
 	cfg.Logger = slog.New(slog.NewTextHandler(&h.logs, nil))
 	var err error
@@ -221,6 +226,22 @@ func TestIdentifyAPIKeys(t *testing.T) {
 				t.Errorf("Identify() = %+v, %v, want %q", identity, ok, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoginPageOffersLogout(t *testing.T) {
+	h := newHarness(t, "https://twin.test")
+	cookie := h.login(t)
+	for _, loggedIn := range []bool{true, false} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/login", http.NoBody)
+		if loggedIn {
+			req.AddCookie(cookie)
+		}
+		recorder := httptest.NewRecorder()
+		h.handler.ServeHTTP(recorder, req)
+		if offered := strings.Contains(recorder.Body.String(), `action="/logout"`); offered != loggedIn {
+			t.Errorf("logged in %v: logout offered %v", loggedIn, offered)
+		}
 	}
 }
 
