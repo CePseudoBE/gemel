@@ -47,4 +47,5 @@ Postgres and S3 adapters, OIDC login, roles scoped by subtree.
 
 Harvesters, subscriptions, the full embedded viewer, docs, release binaries and Docker image.
 
-**Gate:** a new user goes from download to live data by following the README.
+**Gate:** a new user goes from download to live data by following the README. `e2e/m4_test.go` follows the
+quickstart: the example config alone brings the weather in, and a pushed reading raises an alert on the live stream.

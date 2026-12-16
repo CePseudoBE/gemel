@@ -1,0 +1,13 @@
+# Readings you push by hand, for the README quickstart:
+#   curl -X POST http://127.0.0.1:8080/ingest/desk \
+#     -H "Authorization: Bearer demo-demo-demo-demo" -H "Content-Type: application/json" -d '{"co2": 1200}'
+# The token is public, so use this file only on an address that nobody else reaches.
+name: desk
+push:
+  token: demo-demo-demo-demo
+readings:
+  - entity: urn:ngsi-ld:Room:k205
+    property: co2
+    # 59 is parts per million.
+    unit: "59"
+    value: co2

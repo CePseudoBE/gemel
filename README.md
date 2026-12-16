@@ -4,9 +4,8 @@
 places in sync with real data (sensors, APIs, MQTT) and serves it through an NGSI-LD API,
 without the five services and gigabytes of RAM a classic stack needs.
 
-> **Status: early development.** Milestone M3 (facility tier) works end to end: a building model,
-> readings from MQTT, HTTP APIs and pushes, history in SQLite or Postgres over the NGSI-LD API,
-> and access limited to parts of the building. Follow the [roadmap](docs/milestones.md).
+A building model, readings from MQTT, HTTP APIs and pushes, history in SQLite or Postgres, alerts and
+webhooks, access limited to parts of the building, and a live viewer, all in that one binary.
 
 ## Why
 
@@ -20,53 +19,85 @@ without the five services and gigabytes of RAM a classic stack needs.
 
 ## Quickstart
 
-You need Go 1.27 or later and [Mosquitto](https://mosquitto.org/download/), which provides
-the `mosquitto` broker and the `mosquitto_pub` client. The commands below are for a POSIX
-shell; on Windows, use Git Bash.
+1. Download the archive for your system from the
+   [releases page](https://github.com/CePseudoBE/gemel/releases), or build Gemel yourself (below).
+2. Unpack it, open a terminal in its folder, and start Gemel:
 
-On Windows, add `C:\Program Files\mosquitto` to your PATH. The installer also runs Mosquitto
-as a service on port 1883, so skip the `mosquitto` step below while that service is running.
+   ```sh
+   ./gemel -config examples/quickstart.yaml
+   ```
 
-Build Gemel and copy the example config:
+   On Windows, unpack with `tar -xf` and the file name, and type `.\gemel.exe` instead of `./gemel`. On macOS, if
+   the system refuses to open a downloaded program, run `xattr -d com.apple.quarantine gemel` first.
 
-```sh
-git clone https://github.com/CePseudoBE/gemel.git
-cd gemel
-go build -o gemel ./cmd/gemel
-cp gemel.example.yaml gemel.yaml
-```
+3. Open <http://127.0.0.1:8080>. The tree shows the example building: a site, a building, two floors and
+   three rooms. Select **Solbosch campus**: its outside temperature and wind speed come live from
+   [Open-Meteo](https://open-meteo.com/), polled every 15 minutes.
+4. Select **Lab K2.05** and push a CO2 reading from a second terminal:
 
-In a first terminal, start a local broker on port 1883:
+   ```sh
+   curl -X POST http://127.0.0.1:8080/ingest/desk -H "Authorization: Bearer demo-demo-demo-demo" -H "Content-Type: application/json" -d '{"co2": 1200}'
+   ```
 
-```sh
-mosquitto
-```
+   In PowerShell:
 
-In a second terminal, start Gemel:
+   ```powershell
+   Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:8080/ingest/desk -ContentType application/json -Headers @{Authorization = "Bearer demo-demo-demo-demo"} -Body '{"co2": 1200}'
+   ```
 
-```sh
-./gemel -config gemel.yaml
-```
+   The value appears at once, and the alert `stuffy` turns true because it is above 1000.
 
-Gemel loads the building model in `examples/building.yaml`: a site, a building, two floors and
-three rooms, linked by `isPartOf`.
+Press Ctrl+C in the first terminal to stop Gemel. The data stays in `gemel.db`, in the folder you started it from.
 
-In a third terminal, publish a temperature reading on the topic mapped in `gemel.yaml`:
-
-```sh
-mosquitto_pub -t sensors/k205/temperature -m '{"value": 21.5}'
-```
-
-Read it back through the NGSI-LD API, with the floor the room is part of:
+Everything the page shows comes from the [HTTP API](docs/api.md):
 
 ```sh
 curl http://127.0.0.1:8080/ngsi-ld/v1/entities/urn:ngsi-ld:Room:k205
 ```
 
-Or watch it live at <http://127.0.0.1:8080/?id=urn:ngsi-ld:Room:k205>, which refreshes every
-2 seconds.
+### Build from source
 
-Every reading is kept in history. Publish two readings with their own observation times, then
+You need Go 1.27 or later:
+
+```sh
+git clone https://github.com/CePseudoBE/gemel.git
+cd gemel
+go build -o gemel ./cmd/gemel
+```
+
+On Windows, name it `gemel.exe`.
+
+### Docker
+
+```sh
+docker build -t gemel .
+cp gemel.example.yaml gemel.yaml
+docker run -d --name gemel -p 127.0.0.1:8080:8080 -v gemel-data:/data \
+  -v "$PWD/gemel.yaml:/etc/gemel/gemel.yaml:ro" -v "$PWD/examples:/etc/gemel/examples:ro" gemel
+```
+
+Set `listen: 0.0.0.0:8080` in `gemel.yaml` first, since the container has its own network. The image runs as an
+unprivileged user and keeps `gemel.db` in the `/data` volume.
+
+## Your own twin
+
+Copy `gemel.example.yaml`, which describes every option, to `gemel.yaml`, and write your building model after
+`examples/building.yaml`. The commands below are for a POSIX shell; on Windows, use Git Bash.
+
+**MQTT.** The example config maps the topic `sensors/k205/temperature`. Start a broker such as
+[Mosquitto](https://mosquitto.org/download/) on port 1883, then Gemel:
+
+```sh
+./gemel -config gemel.yaml
+```
+
+Publish a reading from another terminal:
+
+```sh
+mosquitto_pub -t sensors/k205/temperature -m '{"value": 21.5}'
+```
+
+**History.** Every reading is kept. Publish two readings with their own observation times, then
 ask for the hourly average, minimum and maximum:
 
 ```sh
@@ -78,7 +109,7 @@ curl "http://127.0.0.1:8080/ngsi-ld/v1/temporal/entities/urn:ngsi-ld:Room:k205?a
 The `temperature` attribute holds one bucket from 10:00 to 11:00 with `avg` 21, `min` 20 and
 `max` 22.
 
-Sources read several properties from each JSON payload, from MQTT, from an HTTP API Gemel
+**Sources** read several properties from each JSON payload, from MQTT, from an HTTP API Gemel
 polls, or from payloads pushed to Gemel. Stop Gemel with Ctrl+C, add the two example sources to
 the config, and start it again with a push token and a status token:
 
@@ -95,7 +126,7 @@ export METER_TOKEN=$(openssl rand -hex 32) GEMEL_STATUS_TOKEN=$(openssl rand -he
 
 The weather source polls [Open-Meteo](https://open-meteo.com/) at startup and then every 15
 minutes, so the site soon has an outside temperature and wind speed. The meter source takes
-pushed readings; in the third terminal, export the same `METER_TOKEN` and push one:
+pushed readings; in another terminal, export the same `METER_TOKEN` and push one:
 
 ```sh
 curl -X POST http://127.0.0.1:8080/ingest/meter \
@@ -119,7 +150,22 @@ curl -H "Authorization: Bearer $GEMEL_STATUS_TOKEN" http://127.0.0.1:8080/api/so
 Gemel serves plain HTTP: put it behind a TLS reverse proxy before tokens cross a network.
 Custom Go collectors are shown in `examples/collector`.
 
-Press Ctrl+C in the Gemel terminal to stop it.
+**Alerts and webhooks.** `alerts:` turns a limit into a true or false property, as `stuffy` above. A
+[subscription](docs/api.md#subscriptions) calls a webhook when it changes. In Go, a `gemel.Harvester` derives any
+other value.
+
+**3D files.** Keep them in a folder or an S3 bucket:
+
+```yaml
+assets:
+  folder: assets
+```
+
+Upload the file that the `node` places of the model name; the viewer then links to it:
+
+```sh
+./gemel upload building-k.glb path/to/building-k.glb
+```
 
 ## Facility setup
 
@@ -164,11 +210,11 @@ before opening Gemel to a network.
 | M3 | Facility tier: Postgres, S3, OIDC, roles |
 | M4 | v1 release |
 
-Details and gates: [docs/milestones.md](docs/milestones.md). Design: [docs/architecture.md](docs/architecture.md).
+The API is documented in [docs/api.md](docs/api.md). Details and gates: [docs/milestones.md](docs/milestones.md). Design: [docs/architecture.md](docs/architecture.md).
 
 ## Contributing
 
-Contributions are welcome once M0 lands. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ## License
 

@@ -19,6 +19,18 @@ broker: tcp://localhost:1883
 # and keep it to 23 characters for strict MQTT 3.1.1 brokers.
 # clientID: gemel-k
 
+# Optional: where the 3D files named by the model are kept, a folder or an existing S3 bucket. Add one with:
+#   gemel upload <asset name> <file>
+# assets:
+#   folder: assets                            # from the folder of this config file, created if missing
+# assets:
+#   s3:
+#     endpoint: https://s3.eu-west-3.amazonaws.com    # browsers download from it, so they must reach it too
+#     region: eu-west-3
+#     bucket: gemel
+#     accessKey: ${S3_ACCESS_KEY}
+#     secretKey: ${S3_SECRET_KEY}
+
 # Optional building model: entities with relationships, places and static properties,
 # created at startup before the entities below, so isPartOf parents belong in the model.
 # A relative path starts from the folder of this config file. See examples/building.yaml.
@@ -36,7 +48,7 @@ model: examples/building.yaml
 
 # Optional: who may read entities and their history. Without it, everyone who can reach the address above can.
 # publicURL is the address people type: https through a reverse proxy, or http://localhost:8080.
-# Each person, key or group has grants: "viewer" reads, "admin" also reads GET /api/sources.
+# Each person, key or group has grants: "viewer" reads, "admin" also reads GET /api/sources and creates webhooks.
 # "under" limits a grant to one entity and everything that is part of it; without it, the grant covers the whole twin.
 # Grants are read at login, so a change at the OIDC provider applies after at most 12 hours.
 # auth:

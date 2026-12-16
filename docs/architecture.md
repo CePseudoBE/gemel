@@ -41,15 +41,14 @@ Rules for changes:
 | Package | Role | May import |
 | --- | --- | --- |
 | `core` | Entity, Property, Relationship, Place, Change, validation | standard library only |
-| `store` | `EntityStore`, `HistoryStore` ports; `store/storetest` contract suite | `core` |
-| `cache` | `StateCache` port | `core` |
+| `store` | `EntityStore`, `EntityLister`, `HistoryStore`, `SubscriptionStore` ports; `store/storetest` contract suite | `core` |
 | `objectstore` | `ObjectStore` port | `core` |
 | `bus` | `EventBus` port | `core` |
-| `internal/<port>/<impl>` | Adapters: `store/memory`, `store/sqlite`, `store/postgres`, `cache/memory`, `objectstore/localfs`, `objectstore/s3`, `bus/memory` | `core` + own port |
+| `internal/<port>/<impl>` | Adapters: `store/memory`, `store/sqlite`, `store/postgres`, `objectstore/localfs`, `objectstore/s3`, `bus/memory` | `core` + own port |
 | `internal/ingest` | Collector runtime: pull, push, MQTT, mapping files | `core`, ports |
 | `internal/model` | Building model file (YAML) to `core.Entity` | `core` |
-| `internal/process` | Harvester runtime | `core`, ports |
-| `internal/api` | NGSI-LD HTTP API, SSE stream, OpenAPI | `core`, ports |
+| `internal/process` | Harvester and webhook runtime | `core`, ports |
+| `internal/api` | NGSI-LD HTTP API, SSE stream, places ([api.md](api.md)) | `core`, ports |
 | `internal/auth` | OIDC, local users, API keys | `core`, ports |
 | `internal/web` | Embedded viewer (`embed.FS`) | over HTTP only |
 | `gemel` (root) | Public library entry point; wires everything | anything |
@@ -86,7 +85,7 @@ These are starting points; M0 needs only a small part of `EntityStore`.
 ## Storage model
 
 History uses a long layout: one row per reading (series, time, value), so any new property
-works without a schema change. The same six tables exist in SQLite and Postgres
+works without a schema change. The same tables exist in SQLite and Postgres
 (Postgres types below; SQLite uses `INTEGER`, `REAL` and `TEXT`). Times are Unix nanoseconds, because
 `timestamptz` keeps only microseconds, and JSON is stored as `text`, because `jsonb` rejects the NUL
 characters a text value may hold.
@@ -144,6 +143,7 @@ erDiagram
 | `latest` | Current value. Late data is ignored: `ON CONFLICT (series_id) DO UPDATE ... WHERE excluded.observed_at > latest.observed_at` |
 | `history` | Raw points. Primary key `(series_id, observed_at)` makes ingestion idempotent (`ON CONFLICT DO NOTHING`) |
 | `history_hourly` | Hourly avg, min, max and count, kept forever; long-range charts read it |
+| `subscriptions` | One JSON document per webhook subscription |
 
 - Numbers go in `value_num` (aggregatable); strings, booleans, objects and geometry go in
   `value_json`. Exactly one of the two is set.
@@ -170,15 +170,16 @@ erDiagram
 | --- | --- | --- |
 | GET | `/ngsi-ld/v1/entities` | Query by type, property filter or area |
 | GET | `/ngsi-ld/v1/entities/{id}` | One entity with current values |
-| POST | `/ngsi-ld/v1/entities` | Create an entity |
-| PATCH | `/ngsi-ld/v1/entities/{id}/attrs` | Update properties |
 | GET | `/ngsi-ld/v1/temporal/entities/{id}` | History over a time range |
-| POST | `/ngsi-ld/v1/subscriptions` | Webhook on matching changes |
+| POST, GET, DELETE | `/ngsi-ld/v1/subscriptions` | Webhook on matching changes |
 | GET | `/api/stream?under={id}` | Live changes for a subtree (SSE) |
+| GET | `/api/places/{id}`, `/api/places/{id}/file` | Place of an entity, and its 3D file |
 | GET | `/healthz`, `/readyz` | Probes |
 
 Anything outside the documented subset returns `501 Not Implemented`.
-Files never pass through the API: it returns signed URLs.
+Details: [api.md](api.md). Files never pass through the API: it redirects to signed URLs.
+
+Not in v1: writing entities over HTTP, which needs a writing role; deleting old history; a state cache.
 
 ## Deployment tiers
 
@@ -195,8 +196,10 @@ Files never pass through the API: it returns signed URLs.
 | Topic | Decision |
 | --- | --- |
 | License | Apache-2.0, DCO sign-off |
+| Events | Batches published after the store kept them, with a flag on derived ones; a subscriber that falls behind is dropped instead of slowing ingest |
+| Derived values | Never harvested again, so harvesters cannot loop |
 | Harvesters without code | Go-only in v1, plus one built-in threshold-alert harvester |
-| History retention | Raw data for a configurable period (default 90 days), hourly averages forever |
+| History retention | Raw data is kept forever in v1; later for a configurable period, with hourly averages forever |
 | Building import | YAML model file; entities link to node names in a glTF file |
 | SQLite driver | `modernc.org/sqlite` (no CGO), so cross-builds stay static |
 | Access control | A grant is a role over the whole twin or over one entity and what is part of it, checked along `isPartOf` by `core.CanRead` on every read. Outside a grant, an entity answers 404 like a missing one. No `auth` config leaves the API open, with a warning beyond localhost |

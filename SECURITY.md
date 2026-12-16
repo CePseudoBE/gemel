@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Gemel is in early development. Until v1.0, only the latest release receives security fixes.
+Only the latest release receives security fixes.
 
 ## Running Gemel on a network
 
@@ -16,6 +16,13 @@ Gemel is in early development. Until v1.0, only the latest release receives secu
   the OIDC provider keeps access until the session ends. Restart Gemel to cut access at once.
 - An entity that someone may read names its parent and its other relationships, even when they are
   outside what that person may read.
+- Anyone who may read one room of a building model gets the whole 3D file its place names. Split the file
+  when that is too much. A link works for whoever holds it, for one minute.
+- Run `gemel upload` as the user that runs Gemel: files in the assets folder are readable by their owner only.
+- Gemel serves at most 100 live streams and does not limit how many one person opens. Limit connections
+  per address in the proxy.
+- An admin of the whole twin can create subscriptions, which make Gemel call any http or https address it
+  can reach, on private networks too. Subscriptions do not work without `auth:`.
 
 ## Reporting a vulnerability
 

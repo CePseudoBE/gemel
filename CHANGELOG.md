@@ -4,6 +4,31 @@ All notable changes to Gemel are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - Unreleased
+
+Milestone M4: first stable release.
+
+### Added
+
+- The viewer at `/` shows the whole twin: a tree of entities with a search, current values that update
+  live, history charts over a day to a year, and the 3D file of a place.
+- `GET /ngsi-ld/v1/entities` queries entities by type, property values and area, with paging and a count.
+- `GET /api/stream` sends changes as server-sent events, for the twin or everything under one entity.
+- Webhooks: `/ngsi-ld/v1/subscriptions` for admins of the whole twin, with `auth:` configured.
+- Alerts (`alerts:` in the config, `gemel.Config.Alerts`) keep a true or false property above or below a
+  limit, and `gemel.Config.Harvesters` runs Go code that derives values from each stored change.
+- 3D files (`assets:` in the config, `gemel.Config.Assets`) in a folder or an S3 bucket, added with
+  `gemel upload`. `GET /api/places/{id}` returns the place of an entity and leads to its file.
+- `GET /healthz` and `GET /readyz`.
+- `core.Threshold`, `core.Subscription`, `core.Locate` and `core.CanSubscribe`; the `bus` port with its contract
+  suite; `store.EntityLister` and `store.SubscriptionStore`. The databases get one new table at startup.
+- `examples/quickstart.yaml`, a Dockerfile, `scripts/release.sh`, and the API reference in `docs/api.md`.
+
+### Changed
+
+- NGSI-LD routes outside the supported subset answer 501, or 401 without a login.
+- A history request whose query string is malformed answers 400 instead of ignoring a part of it.
+
 ## [0.4.0] - 2026-12-16
 
 Milestone M3: facility tier.

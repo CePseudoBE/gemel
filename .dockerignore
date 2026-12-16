@@ -1,0 +1,13 @@
+# Only what the build needs, so no database, config or secret ends up in an image layer.
+*
+!go.mod
+!go.sum
+!*.go
+!bus
+!cmd
+!core
+!internal
+!objectstore
+!store
+!LICENSE
+!NOTICE
