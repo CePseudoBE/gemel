@@ -2,6 +2,7 @@ package localfs_test
 
 import (
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,7 +20,7 @@ func open(t *testing.T, dir string, now func() time.Time) *localfs.Store {
 	t.Helper()
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
-	s, err := localfs.Open(dir, srv.URL+"/files/", now)
+	s, err := localfs.Open(localfs.Config{Folder: dir, BaseURL: srv.URL + "/files/", Now: now, Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
@@ -100,5 +101,54 @@ func TestPutLeavesNoTemporaryFile(t *testing.T) {
 	}
 	if len(entries) != 1 {
 		t.Errorf("folder holds %v, want one file", entries)
+	}
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	writeDeadline time.Time
+}
+
+func (d *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	d.writeDeadline = deadline
+	return nil
+}
+
+func TestOnlyAValidLinkGetsTimeForALongDownload(t *testing.T) {
+	s := open(t, t.TempDir(), time.Now)
+	if err := s.Put(t.Context(), "a.glb", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := s.SignedURL(t.Context(), "a.glb", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for target, valid := range map[string]bool{signed: true, "/files/a.glb": false} {
+		recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		http.StripPrefix("/files", s).ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody))
+		if long := time.Until(recorder.writeDeadline) > 10*time.Minute; long != valid {
+			t.Errorf("GET %s: write deadline %s, want a long one = %v", target, recorder.writeDeadline, valid)
+		}
+	}
+}
+
+func TestUnreadableFileIsNotReportedAsMissing(t *testing.T) {
+	var logs strings.Builder
+	s, err := localfs.Open(localfs.Config{Folder: t.TempDir(), BaseURL: "/files", Now: time.Now, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := s.SignedURL(t.Context(), "a.glb", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := get(t, s, http.MethodGet, signed).Code; code != http.StatusNotFound {
+		t.Errorf("missing file = %d, want 404", code)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code := get(t, s, http.MethodGet, signed).Code; code != http.StatusInternalServerError || !strings.Contains(logs.String(), "a.glb") {
+		t.Errorf("unreadable folder = %d with logs %q, want 500 and the file name", code, logs.String())
 	}
 }

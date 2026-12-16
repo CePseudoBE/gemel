@@ -29,7 +29,18 @@ type fileConfig struct {
 	Entities    []core.EntityID `yaml:"entities"`
 	Model       string          `yaml:"model"`
 	Sources     []string        `yaml:"sources"`
-	Mappings    []struct {
+	Assets      *struct {
+		Folder string `yaml:"folder"`
+		// The keys may hold ${NAME}, expanded by expandAssets.
+		S3 *struct {
+			Endpoint  string `yaml:"endpoint"`
+			Region    string `yaml:"region"`
+			Bucket    string `yaml:"bucket"`
+			AccessKey string `yaml:"accessKey"`
+			SecretKey string `yaml:"secretKey"`
+		} `yaml:"s3"`
+	} `yaml:"assets"`
+	Mappings []struct {
 		Topic    string        `yaml:"topic"`
 		Entity   core.EntityID `yaml:"entity"`
 		Property string        `yaml:"property"`
@@ -109,6 +120,10 @@ func parseConfig(r io.Reader) (config, error) {
 	for _, a := range file.Alerts {
 		alerts = append(alerts, gemel.Alert(a))
 	}
+	var assets *gemel.Assets
+	if file.Assets != nil {
+		assets = &gemel.Assets{Folder: file.Assets.Folder, S3: (*gemel.S3)(file.Assets.S3)}
+	}
 	return config{
 		Listen:      file.Listen,
 		ModelPath:   file.Model,
@@ -123,6 +138,7 @@ func parseConfig(r io.Reader) (config, error) {
 			Entities:    file.Entities,
 			Mappings:    mappings,
 			Alerts:      alerts,
+			Assets:      assets,
 		},
 	}, nil
 }

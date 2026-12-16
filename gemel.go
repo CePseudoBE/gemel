@@ -304,6 +304,8 @@ type Config struct {
 	Harvesters map[string]Harvester
 	// Alerts derive true or false properties from limits.
 	Alerts []Alert
+	// Assets keeps the 3D files that the places of the model name; nil serves no file.
+	Assets *Assets
 	// Logger defaults to slog.Default() when nil.
 	Logger *slog.Logger
 	// Now is the clock that receives readings and checks the model; nil means time.Now.
@@ -324,6 +326,8 @@ type Gemel struct {
 	events bus.EventBus
 	logger *slog.Logger
 	now    func() time.Time
+	// assets is nil when no files are kept.
+	assets *openAssets
 	// mqtt is nil when no mapping or source reads MQTT.
 	mqtt       *ingest.Config
 	pulls      []ingest.PullConfig
@@ -356,6 +360,11 @@ func (cfg Config) validate(now time.Time) error {
 	for _, e := range cfg.Model {
 		if err := errors.Join(core.ValidateEntity(e), core.ValidateNotFuture(e, now)); err != nil {
 			return fmt.Errorf("%w: model entity %s: %w", ErrInvalidConfig, e.ID, err)
+		}
+	}
+	if cfg.Assets != nil {
+		if err := errors.Join(cfg.Assets.validate(), validateModelFiles(cfg.Model)); err != nil {
+			return err
 		}
 	}
 	if _, err := core.OrderByPartOf(cfg.Model); err != nil {
@@ -492,6 +501,11 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	g.wireHarvesters(cfg, now)
 	if err := errors.Join(g.wireInputs(cfg, now), g.wireAccess(cfg.StatusToken)); err != nil {
 		return nil, errors.Join(err, entities.Close())
+	}
+	if cfg.Assets != nil {
+		if g.assets, err = cfg.Assets.open(now, logger); err != nil {
+			return nil, errors.Join(err, entities.Close())
+		}
 	}
 	return g, nil
 }
@@ -705,12 +719,20 @@ func (g *Gemel) routes(stop <-chan struct{}, webhooks *process.Webhooks) http.Ha
 		routes.Handle("/login/", g.login)
 		routes.Handle("/logout", g.login)
 	}
-	handler := api.New(api.Config{
+	config := api.Config{
 		Entities: g.store, History: g.store, GrantsOf: grantsOf, Events: g.events, Subscriptions: webhooks,
 		Stop: stop, Logger: g.logger,
-	})
+	}
+	if g.assets != nil {
+		config.Files = g.assets
+		if g.assets.files != nil {
+			routes.Handle("GET /files/", g.assets.files)
+		}
+	}
+	handler := api.New(config)
 	routes.Handle("/ngsi-ld/", handler)
 	routes.Handle("/api/stream", handler)
+	routes.Handle("/api/places/", handler)
 	if g.push != nil {
 		routes.Handle("POST /ingest/{source}", g.push)
 	}
@@ -802,7 +824,12 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 	shutdownErr := server.Shutdown(shutdownCtx)
 	if shutdownErr != nil {
 		// Handlers still running after the deadline would use the store after Close.
-		shutdownErr = errors.Join(shutdownErr, server.Close())
+		closeErr := server.Close()
+		if errors.Is(shutdownErr, context.DeadlineExceeded) {
+			g.logger.WarnContext(ctx, "cut off requests that were still running, such as a long download")
+			shutdownErr = nil
+		}
+		shutdownErr = errors.Join(shutdownErr, closeErr)
 	}
 	httpErr := <-httpDone
 	if errors.Is(httpErr, http.ErrServerClosed) {
@@ -817,5 +844,8 @@ func (g *Gemel) Serve(ctx context.Context, l net.Listener) error {
 
 // Close closes the store; call it after Serve has returned.
 func (g *Gemel) Close() error {
+	if g.assets != nil {
+		return errors.Join(g.store.Close(), g.assets.close())
+	}
 	return g.store.Close()
 }

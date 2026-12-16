@@ -56,6 +56,9 @@ func run(ctx context.Context, args []string, stdout io.Writer, logger *slog.Logg
 		}
 		return hashPassword(os.Stdin, stdout)
 	}
+	if len(args) > 0 && args[0] == "upload" {
+		return upload(ctx, args[1:], stdout, os.LookupEnv)
+	}
 	flags := flag.NewFlagSet("gemel", flag.ContinueOnError)
 	configPath := flags.String("config", "gemel.yaml", "path to the YAML config file")
 	if err := flags.Parse(args); err != nil {
@@ -125,6 +128,9 @@ func loadConfig(path string, now time.Time, lookupEnv func(string) (string, bool
 		if err := expandAuth(cfg.Gemel.Auth, lookupEnv); err != nil {
 			return config{}, fmt.Errorf("load config %s: %w", path, err)
 		}
+	}
+	if err := expandAssets(cfg.Gemel.Assets, path, lookupEnv); err != nil {
+		return config{}, fmt.Errorf("load config %s: %w", path, err)
 	}
 	for _, sourcePath := range cfg.SourcePaths {
 		source, err := loadSource(besideConfig(path, sourcePath), lookupEnv)

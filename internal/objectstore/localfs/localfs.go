@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,7 +22,21 @@ import (
 	"github.com/CePseudoBE/gemel/objectstore"
 )
 
-const secretLen = 32
+const (
+	secretLen = 32
+	// downloadTimeout replaces the server's write timeout, which is too short for a large 3D file.
+	downloadTimeout = 15 * time.Minute
+)
+
+// Config describes the folder and the address of its files; every field is required.
+type Config struct {
+	// Folder is created if missing.
+	Folder string
+	// BaseURL is where the store is served, with the path of BaseURL stripped.
+	BaseURL string
+	Now     func() time.Time
+	Logger  *slog.Logger
+}
 
 // Store is an ObjectStore backed by a folder, and the HTTP handler behind its URLs; it is safe for concurrent use.
 type Store struct {
@@ -28,22 +44,23 @@ type Store struct {
 	baseURL string
 	secret  []byte
 	now     func() time.Time
+	logger  *slog.Logger
 }
 
-// Open uses dir, created if missing; the store must be served under the path of baseURL, with that path stripped.
+// Open opens the folder of cfg.
 // URLs signed before a restart stop working, since the signing key lives in memory.
-func Open(dir, baseURL string, now func() time.Time) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+func Open(cfg Config) (*Store, error) {
+	if err := os.MkdirAll(cfg.Folder, 0o700); err != nil {
 		return nil, fmt.Errorf("open object folder: %w", err)
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := os.OpenRoot(cfg.Folder)
 	if err != nil {
 		return nil, fmt.Errorf("open object folder: %w", err)
 	}
 	secret := make([]byte, secretLen)
 	// crypto/rand.Read never returns an error.
 	_, _ = rand.Read(secret)
-	return &Store{root: root, baseURL: strings.TrimSuffix(baseURL, "/"), secret: secret, now: now}, nil
+	return &Store{root: root, baseURL: strings.TrimSuffix(cfg.BaseURL, "/"), secret: secret, now: cfg.Now, logger: cfg.Logger}, nil
 }
 
 // Close releases the folder.
@@ -128,14 +145,23 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	file, err := s.root.Open(fileName(key))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		s.failed(w, r, key, err)
 		return
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		http.Error(w, "not found", http.StatusNotFound)
+		s.failed(w, r, key, err)
+		return
+	}
+	// Only a valid link gets more time, so nobody else can hold a connection for that long.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(downloadTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		s.failed(w, r, key, err)
 		return
 	}
 	// A stored HTML or SVG file must never run as a page of this site.
@@ -143,6 +169,11 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeContent(w, r, "", info.ModTime(), file)
+}
+
+func (s *Store) failed(w http.ResponseWriter, r *http.Request, key string, err error) {
+	s.logger.ErrorContext(r.Context(), "serve file", "key", key, "err", err)
+	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
 func (s *Store) authorized(key string, query url.Values) bool {

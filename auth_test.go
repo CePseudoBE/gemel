@@ -156,6 +156,8 @@ func TestEveryRouteIsProtectedOrPublic(t *testing.T) {
 		"GET /ngsi-ld/v1/entities/{id}":          "/ngsi-ld/v1/entities/" + room1URN,
 		"GET /ngsi-ld/v1/temporal/entities/{id}": "/ngsi-ld/v1/temporal/entities/" + room1URN,
 		"GET /api/stream":                        "/api/stream",
+		"GET /api/places/{id}":                   "/api/places/" + room1URN,
+		"GET /api/places/{id}/file":              "/api/places/" + room1URN + "/file",
 		"POST /ngsi-ld/v1/subscriptions":         "/ngsi-ld/v1/subscriptions",
 		"GET /ngsi-ld/v1/subscriptions":          "/ngsi-ld/v1/subscriptions",
 		"GET /ngsi-ld/v1/subscriptions/{id}":     "/ngsi-ld/v1/subscriptions/urn:ngsi-ld:Subscription:1",
@@ -164,11 +166,13 @@ func TestEveryRouteIsProtectedOrPublic(t *testing.T) {
 		"GET /api/sources":                       "/api/sources",
 	}
 	public := []string{
+		// The link itself is the permission: it is signed and expires.
+		"GET /files/",
 		"GET /{$}", "GET /app.js", "GET /chart.js", "GET /app.css", "GET /icon.svg", "GET /healthz", "GET /readyz",
 		"GET /login", "POST /login", "POST /logout", "GET /login/oidc", "GET /login/oidc/callback",
 	}
 	// These only forward to the routes above.
-	mounts := []string{"/", "/ngsi-ld/", "/api/stream", "/login", "/login/", "/logout"}
+	mounts := []string{"/", "/ngsi-ld/", "/api/stream", "/api/places/", "/login", "/login/", "/logout"}
 
 	patterns := routePatterns(t)
 	known := slices.Concat(public, mounts, slices.Collect(maps.Keys(protected)))

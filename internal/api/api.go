@@ -64,6 +64,8 @@ type Config struct {
 	Events   bus.EventBus
 	// Subscriptions are only for admins of the whole twin, so they need GrantsOf.
 	Subscriptions Subscriptions
+	// Files is nil when no 3D file is kept.
+	Files Files
 	// Stop ends the open streams, which would otherwise hold up a shutdown.
 	Stop   <-chan struct{}
 	Logger *slog.Logger
@@ -96,6 +98,8 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /ngsi-ld/v1/subscriptions/{id}", h.forSubscribers(h.getSubscription))
 	mux.HandleFunc("DELETE /ngsi-ld/v1/subscriptions/{id}", h.forSubscribers(h.deleteSubscription))
 	mux.HandleFunc("GET /api/stream", h.stream)
+	mux.HandleFunc("GET /api/places/{id}", h.forEntity(h.getPlace))
+	mux.HandleFunc("GET /api/places/{id}/file", h.forEntity(h.getPlaceFile))
 	mux.HandleFunc("/ngsi-ld/", h.notImplemented)
 	return mux
 }
