@@ -4,6 +4,32 @@ All notable changes to Gemel are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Milestone M3: facility tier.
+
+### Added
+
+- PostgreSQL instead of SQLite (`postgres:` in the config, `gemel.Config.PostgresURL`), with raw
+  history partitioned by week. Moving data from an SQLite file is not supported yet.
+- Access control (`auth:` in the config, `gemel.Config.Auth`): local users, API keys and login
+  through an OpenID Connect provider. Each has grants, a `viewer` or `admin` role over the whole
+  twin or over one entity and everything that is part of it. An entity outside the grants answers
+  404, like a missing one. Without `auth:` the API stays open, with a warning at startup when it
+  listens beyond localhost.
+- `gemel hash-password` writes the password hash of a local user.
+- `GET /api/sources` also answers admins of the whole twin.
+- `core.Role`, `core.Grant`, `core.ValidateGrant`, `core.CanRead` and `core.CanReadSources`.
+- The `objectstore` port with its contract suite, a local folder adapter and an S3 adapter. Gemel
+  does not use them yet: the viewer will.
+- `compose.yaml` with PostgreSQL and an S3 server for development.
+
+### Changed
+
+- API answers are sent with `Cache-Control: no-store`.
+- The `store/storetest` contract suite is stricter: it checks nanosecond times, text with control
+  characters, readings centuries apart and concurrent batches in opposite order.
+
 ## [0.3.1] - 2026-12-16
 
 ### Security

@@ -40,6 +40,8 @@ from config files only.
 Postgres and S3 adapters, OIDC login, roles scoped by subtree.
 
 **Gate:** the same contract suites pass on SQLite and Postgres, and on the local folder and S3.
+`e2e/m3_test.go` runs Gemel on Postgres: a person who logs in through OIDC reads one floor and gets
+404 for another, and a pushed reading survives a restart.
 
 ## M4 — v1 release
 

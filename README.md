@@ -4,9 +4,9 @@
 places in sync with real data (sensors, APIs, MQTT) and serves it through an NGSI-LD API,
 without the five services and gigabytes of RAM a classic stack needs.
 
-> **Status: early development.** Milestone M1 (core model) works end to end: a building model
-> with relationships and places, MQTT readings, and hourly history over the NGSI-LD API.
-> Follow the [roadmap](docs/milestones.md).
+> **Status: early development.** Milestone M3 (facility tier) works end to end: a building model,
+> readings from MQTT, HTTP APIs and pushes, history in SQLite or Postgres over the NGSI-LD API,
+> and access limited to parts of the building. Follow the [roadmap](docs/milestones.md).
 
 ## Why
 
@@ -120,6 +120,39 @@ Gemel serves plain HTTP: put it behind a TLS reverse proxy before tokens cross a
 Custom Go collectors are shown in `examples/collector`.
 
 Press Ctrl+C in the Gemel terminal to stop it.
+
+## Facility setup
+
+**Postgres.** Replace the `sqlite:` line of the config with `postgres: ${GEMEL_POSTGRES_URL}`.
+For development, `docker compose up --wait` starts one on port 5433 (`GEMEL_POSTGRES_PORT`
+changes the port):
+
+```sh
+export GEMEL_POSTGRES_URL='postgres://gemel:gemel@localhost:5433/gemel?sslmode=disable'
+```
+
+**Access control.** Without an `auth:` section, everyone who can reach Gemel reads every entity.
+Hash a password (12 characters or more):
+
+```sh
+read -rs PASSWORD && printf '%s' "$PASSWORD" | ./gemel hash-password
+```
+
+Then add a user who reads one floor only:
+
+```yaml
+auth:
+  publicURL: http://localhost:8080
+  users:
+    - name: ada
+      passwordHash: "<the hash>"
+      grants: [{role: viewer, under: "urn:ngsi-ld:Floor:k2"}]
+```
+
+Open <http://localhost:8080/login>: Ada sees the room `k205`, while `k105`, on another floor,
+looks missing. API keys and OpenID Connect login are described in `gemel.example.yaml`.
+`publicURL` must use https unless it is localhost; [SECURITY.md](SECURITY.md) lists what to check
+before opening Gemel to a network.
 
 ## Roadmap
 

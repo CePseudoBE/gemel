@@ -199,5 +199,8 @@ Files never pass through the API: it returns signed URLs.
 | History retention | Raw data for a configurable period (default 90 days), hourly averages forever |
 | Building import | YAML model file; entities link to node names in a glTF file |
 | SQLite driver | `modernc.org/sqlite` (no CGO), so cross-builds stay static |
+| Access control | A grant is a role over the whole twin or over one entity and what is part of it, checked along `isPartOf` by `core.CanRead` on every read. Outside a grant, an entity answers 404 like a missing one. No `auth` config leaves the API open, with a warning beyond localhost |
+| Sessions | In memory, 12 hours, in a Secure `__Host-` cookie, so login needs https or localhost. Grants are fixed at login. Sharing sessions between processes is out of scope, as clustering is |
+| S3 client | `minio-go`: far fewer dependencies than the AWS SDK. Folders end in `=` in object names, because file-backed servers cannot keep both `a` and `a/b` |
 | History layout | Long format through a `series` table (see Storage model) |
 | MQTT delivery | At least once: QoS 1, a persistent session under a stable client ID, and manual acks. A message is acknowledged once stored or skipped as invalid; a message whose store write fails stays unacknowledged, and ingest opens a new session after a short delay so the broker redelivers it. Messages on topics no longer configured are acknowledged and skipped. Idempotent history makes the redelivery safe. Set `clientID` when the hostname is not stable (containers) |
