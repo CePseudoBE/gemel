@@ -71,8 +71,8 @@ type HistoryStore interface {
 }
 
 type EventBus interface {
-    Publish(ctx context.Context, events []core.Change) error
-    Subscribe(ctx context.Context, filter Filter) (<-chan core.Change, error)
+    Publish(ctx context.Context, event Event) error
+    Subscribe(ctx context.Context) (<-chan Event, error)
 }
 
 type ObjectStore interface {
