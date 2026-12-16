@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -12,11 +13,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/CePseudoBE/gemel"
 	"github.com/CePseudoBE/gemel/core"
+	"github.com/CePseudoBE/gemel/internal/auth"
 	"github.com/CePseudoBE/gemel/internal/model"
 )
 
@@ -46,6 +49,12 @@ func run(ctx context.Context, args []string, stdout io.Writer, logger *slog.Logg
 	if len(args) > 0 && args[0] == "version" {
 		_, err = fmt.Fprintf(stdout, "gemel %s (%s)\n", version, commit)
 		return err
+	}
+	if len(args) > 0 && args[0] == "hash-password" {
+		if len(args) > 1 {
+			return errors.New("hash-password takes no argument: it reads the password from standard input")
+		}
+		return hashPassword(os.Stdin, stdout)
 	}
 	flags := flag.NewFlagSet("gemel", flag.ContinueOnError)
 	configPath := flags.String("config", "gemel.yaml", "path to the YAML config file")
@@ -79,6 +88,20 @@ func run(ctx context.Context, args []string, stdout io.Writer, logger *slog.Logg
 	}
 	logger.Info("gemel stopped cleanly")
 	return nil
+}
+
+// hashPassword reads the password from stdin, since command arguments end up in the shell history and process list.
+func hashPassword(stdin io.Reader, stdout io.Writer) error {
+	line, err := bufio.NewReader(stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("read password: %w", err)
+	}
+	hash, err := auth.HashPassword(strings.TrimRight(line, "\r\n"))
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, hash)
+	return err
 }
 
 // loadConfig reads the config file and the model file it names; model properties without observedAt get now.

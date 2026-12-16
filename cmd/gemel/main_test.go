@@ -18,6 +18,7 @@ import (
 	"github.com/mochi-mqtt/server/v2/listeners"
 
 	"github.com/CePseudoBE/gemel"
+	gemelauth "github.com/CePseudoBE/gemel/internal/auth"
 )
 
 const testDeadline = 10 * time.Second
@@ -146,6 +147,22 @@ func TestRunVersion(t *testing.T) {
 	}
 	if !strings.HasPrefix(out.String(), "gemel dev") {
 		t.Errorf("version output = %q", out.String())
+	}
+}
+
+func TestHashPassword(t *testing.T) {
+	for _, input := range []string{"correct horse battery\r\n", "correct horse battery"} {
+		var out strings.Builder
+		if err := hashPassword(strings.NewReader(input), &out); err != nil || !strings.HasPrefix(out.String(), "pbkdf2-sha256$") {
+			t.Errorf("hashPassword(%q) = %q, %v, want a hash", input, out.String(), err)
+		}
+	}
+	// One byte too short without its line ending, which must not count.
+	if err := hashPassword(strings.NewReader("elevenchars\r\n"), io.Discard); !errors.Is(err, gemelauth.ErrPasswordLength) {
+		t.Errorf("hashPassword() of 11 characters error = %v, want ErrPasswordLength", err)
+	}
+	if err := run(t.Context(), []string{"hash-password", "s3cret"}, io.Discard, slog.New(slog.DiscardHandler)); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("run hash-password with an argument error = %v, want an error without the password", err)
 	}
 }
 

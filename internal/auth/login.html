@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Log in - Gemel</title>
+</head>
+<body>
+<h1>Log in to Gemel</h1>
+{{with .Error}}<p role="alert">{{.}}</p>{{end}}
+{{if .Passwords}}
+<form method="post" action="/login">
+  <p><label for="name">Name</label> <input id="name" name="name" autocomplete="username" required autofocus></p>
+  <p><label for="password">Password</label> <input id="password" name="password" type="password" autocomplete="current-password" required></p>
+  <button type="submit">Log in</button>
+</form>
+{{end}}
+</body>
+</html>
