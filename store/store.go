@@ -24,3 +24,9 @@ type EntityStore interface {
 	// Apply applies changes in order with core.Apply semantics, all or none; an unknown entity fails with ErrNotFound.
 	Apply(ctx context.Context, changes []core.Change) error
 }
+
+// EntityLister reads every entity at once; it is apart from EntityStore so that older outside adapters keep compiling.
+type EntityLister interface {
+	// List returns every entity with its current values, in the byte order of their IDs.
+	List(ctx context.Context) ([]core.Entity, error)
+}

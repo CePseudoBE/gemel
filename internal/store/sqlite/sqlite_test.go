@@ -172,3 +172,16 @@ func mustOpen(t *testing.T, path string) *sqlite.Store {
 	}
 	return s
 }
+
+func TestEntityLister(t *testing.T) {
+	storetest.RunEntityLister(t, func(t *testing.T) storetest.ListingStore {
+		t.Helper()
+		s := mustOpen(t, ":memory:")
+		t.Cleanup(func() {
+			if err := s.Close(); err != nil {
+				t.Errorf("Close() error = %v", err)
+			}
+		})
+		return s
+	})
+}

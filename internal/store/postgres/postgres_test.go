@@ -176,3 +176,10 @@ func TestOpenErrorHidesPassword(t *testing.T) {
 		t.Errorf("Open() error = %v, want it without the password", err)
 	}
 }
+
+func TestEntityLister(t *testing.T) {
+	storetest.RunEntityLister(t, func(t *testing.T) storetest.ListingStore {
+		t.Helper()
+		return mustOpen(t, newURL(t))
+	})
+}

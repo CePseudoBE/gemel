@@ -20,3 +20,7 @@ func TestHistoryStore(t *testing.T) {
 		return s, s
 	})
 }
+
+func TestEntityLister(t *testing.T) {
+	storetest.RunEntityLister(t, func(*testing.T) storetest.ListingStore { return memory.New() })
+}
