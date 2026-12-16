@@ -48,6 +48,9 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -race -tags=integration -coverprofile=cover.out -covermode=atomic ./...
+        env:
+          # Docker Hub limits downloads per address, and GitHub's runners share theirs.
+          TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX: mirror.gcr.io
       - run: go tool cover -func=cover.out | tail -1 >> "$GITHUB_STEP_SUMMARY"
 
   security:
