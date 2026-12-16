@@ -1,0 +1,34 @@
+# Development services only: the credentials are public and the ports listen on this machine alone.
+# Start them with: docker compose up --wait
+# Postgres: postgres://gemel:gemel@localhost:5433/gemel?sslmode=disable
+# S3: http://localhost:9100 with the keys below
+# GEMEL_POSTGRES_PORT and GEMEL_S3_PORT change the ports.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: gemel
+      POSTGRES_PASSWORD: gemel
+    ports:
+      - "127.0.0.1:${GEMEL_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: pg_isready -U gemel -h 127.0.0.1
+      interval: 2s
+      retries: 30
+
+  s3:
+    image: versity/versitygw:v1.12.0
+    command: posix /data
+    environment:
+      ROOT_ACCESS_KEY: gemel
+      ROOT_SECRET_KEY: gemel-secret
+    ports:
+      - "127.0.0.1:${GEMEL_S3_PORT:-9100}:7070"
+    volumes:
+      - s3:/data
+
+volumes:
+  postgres:
+  s3:
