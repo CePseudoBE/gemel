@@ -2,7 +2,7 @@
 # and a source you push to by hand. Every option is described in gemel.example.yaml.
 # Run it with: gemel -config examples/quickstart.yaml
 listen: 127.0.0.1:8080
-sqlite: gemel.db
+sqlite: quickstart.db
 model: building.yaml
 sources:
   - sources/weather.yaml

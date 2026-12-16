@@ -47,7 +47,7 @@ webhooks, access limited to parts of the building, and a live viewer, all in tha
 
    The value appears at once, and the alert `stuffy` turns true because it is above 1000.
 
-Press Ctrl+C in the first terminal to stop Gemel. The data stays in `gemel.db`, in the folder you started it from.
+Press Ctrl+C in the first terminal to stop Gemel. The data stays in `quickstart.db`, in the folder you started it from.
 
 Everything the page shows comes from the [HTTP API](docs/api.md):
 
@@ -69,20 +69,27 @@ On Windows, name it `gemel.exe`.
 
 ### Docker
 
+From a clone of the repository, build the image and run the quickstart in it. The container has its own network, so
+Gemel must listen on every address there; the port stays limited to your machine:
+
 ```sh
 docker build -t gemel .
-cp gemel.example.yaml gemel.yaml
-docker run -d --name gemel -p 127.0.0.1:8080:8080 -v gemel-data:/data \
-  -v "$PWD/gemel.yaml:/etc/gemel/gemel.yaml:ro" -v "$PWD/examples:/etc/gemel/examples:ro" gemel
+mkdir config
+cp -r examples/building.yaml examples/sources config/
+sed 's/127.0.0.1:8080/0.0.0.0:8080/' examples/quickstart.yaml > config/gemel.yaml
+docker run -d --name gemel -p 127.0.0.1:8080:8080 -v gemel-data:/data -v "$PWD/config:/etc/gemel:ro" gemel
+docker logs gemel
 ```
 
-Set `listen: 0.0.0.0:8080` in `gemel.yaml` first, since the container has its own network. The image runs as an
-unprivileged user and keeps `gemel.db` in the `/data` volume.
+The image runs as an unprivileged user that writes only to the `/data` volume: the database lands there, and the
+folder of 3D files must be `/data/assets`. In the container, `localhost` is the container itself, so give `broker:`
+and `postgres:` an address that it can reach.
 
 ## Your own twin
 
 Copy `gemel.example.yaml`, which describes every option, to `gemel.yaml`, and write your building model after
-`examples/building.yaml`. The commands below are for a POSIX shell; on Windows, use Git Bash.
+`examples/building.yaml`. Gemel creates the entities of the model at startup and keeps the ones already stored: to
+change the place or the parent of a stored entity, start from a new database. The commands below are for a POSIX shell; on Windows, use Git Bash.
 
 **MQTT.** The example config maps the topic `sensors/k205/temperature`. Start a broker such as
 [Mosquitto](https://mosquitto.org/download/) on port 1883, then Gemel:
@@ -121,12 +128,13 @@ sources:
 statusToken: ${GEMEL_STATUS_TOKEN}
 END
 export METER_TOKEN=$(openssl rand -hex 32) GEMEL_STATUS_TOKEN=$(openssl rand -hex 32)
+echo "export METER_TOKEN=$METER_TOKEN GEMEL_STATUS_TOKEN=$GEMEL_STATUS_TOKEN"
 ./gemel -config gemel.yaml
 ```
 
 The weather source polls [Open-Meteo](https://open-meteo.com/) at startup and then every 15
 minutes, so the site soon has an outside temperature and wind speed. The meter source takes
-pushed readings; in another terminal, export the same `METER_TOKEN` and push one:
+pushed readings; in another terminal, paste the `export` line printed above and push one:
 
 ```sh
 curl -X POST http://127.0.0.1:8080/ingest/meter \

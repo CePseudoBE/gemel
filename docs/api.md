@@ -1,8 +1,8 @@
 # HTTP API
 
 Gemel serves a subset of [NGSI-LD](https://www.etsi.org/deliver/etsi_gs/CIM/001_099/009/) under
-`/ngsi-ld/v1/`, plus a few routes of its own. NGSI-LD requests outside this page answer
-`501 Not Implemented`, never a partial result.
+`/ngsi-ld/v1/`, plus a few routes of its own. NGSI-LD routes outside this page, and
+unknown parameters of the entity list, answer `501 Not Implemented`. Other routes ignore parameters they do not know.
 
 ## Access
 
@@ -47,7 +47,7 @@ curl "http://127.0.0.1:8080/ngsi-ld/v1/entities?type=Room&q=co2%3E=1000"
 ## History
 
 `GET /ngsi-ld/v1/temporal/entities/{id}` needs `attrs` (at most 16 names), `timerel=between`, `timeAt`
-and `endTimeAt`. It returns every value, over at most 7 days. With `options=aggregatedValues`,
+and `endTimeAt`. It returns every value, over at most 7 days and 100,000 values; a longer answer is refused with `400`. With `options=aggregatedValues`,
 `aggrPeriodDuration=PT1H` and `aggrMethods` among `avg,min,max,totalCount`, it returns hourly values,
 over at most 400 days.
 
