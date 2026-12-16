@@ -4,7 +4,7 @@ All notable changes to Gemel are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-16
 
 Milestone M3: facility tier.
 
@@ -21,7 +21,8 @@ Milestone M3: facility tier.
 - `GET /api/sources` also answers admins of the whole twin.
 - `core.Role`, `core.Grant`, `core.ValidateGrant`, `core.CanRead` and `core.CanReadSources`.
 - The `objectstore` port with its contract suite, a local folder adapter and an S3 adapter. Gemel
-  does not use them yet: the viewer will.
+  does not use them yet: the viewer will. The S3 adapter is tested against an S3-compatible
+  server, not yet against Amazon S3.
 - `compose.yaml` with PostgreSQL and an S3 server for development.
 
 ### Changed
