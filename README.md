@@ -219,6 +219,7 @@ before opening Gemel to a network.
 | M2 | Ingestion: pull, push and MQTT from config files |
 | M3 | Facility tier: Postgres, S3, OIDC, roles |
 | M4 | v1 release |
+| M5 | Proposed: the building in 3D in the viewer, model updates that keep history |
 
 The API is documented in [docs/api.md](docs/api.md). Details and gates: [docs/milestones.md](docs/milestones.md). Design: [docs/architecture.md](docs/architecture.md).
 
