@@ -29,6 +29,7 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("create then get", c.createThenGet)
 	t.Run("create existing entity", c.createExisting)
 	t.Run("create rejects an entity with an invalid property", c.createInvalid)
+	t.Run("create rejects an entity without an ID", c.createWithoutID)
 	t.Run("apply one change", c.applyOne)
 	t.Run("apply adds new property", c.applyNewProperty)
 	t.Run("apply batch in order", c.applyBatch)
@@ -400,6 +401,16 @@ func (c contract) createExisting(t *testing.T) {
 	err := s.Create(t.Context(), room)
 	if !errors.Is(err, store.ErrAlreadyExists) {
 		t.Errorf("Create() error = %v, want ErrAlreadyExists", err)
+	}
+}
+
+func (c contract) createWithoutID(t *testing.T) {
+	s := c.newStore(t)
+	if err := s.Create(t.Context(), core.Entity{}); !errors.Is(err, core.ErrInvalidEntityID) {
+		t.Errorf("Create() error = %v, want ErrInvalidEntityID", err)
+	}
+	if _, err := s.Get(t.Context(), core.EntityID{}); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Get() error = %v, want ErrNotFound", err)
 	}
 }
 

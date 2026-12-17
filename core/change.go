@@ -111,8 +111,11 @@ func locationTaken(e Entity, name string) bool {
 	return name == Location && e.Place.Kind == PlaceGPS
 }
 
-// ValidateEntity reports the first invalid property, relationship, place or anchor of e; properties follow the rules Apply uses.
+// ValidateEntity reports a missing ID or the first invalid property, relationship, place or anchor of e; properties follow the rules Apply uses.
 func ValidateEntity(e Entity) error {
+	if e.ID == (EntityID{}) {
+		return fmt.Errorf("%w: %w: zero value", ErrInvalidChange, ErrInvalidEntityID)
+	}
 	for name, p := range e.Properties {
 		if err := ValidatePropertyName(name); err != nil {
 			return fmt.Errorf("property %q: %w", name, err)

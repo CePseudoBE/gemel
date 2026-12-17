@@ -230,6 +230,7 @@ func TestValidateEntity(t *testing.T) {
 	}{
 		{name: "valid properties", entity: withCO2(valid)},
 		{name: "no properties", entity: core.Entity{ID: room}},
+		{name: "no ID", entity: core.Entity{}, wantErr: core.ErrInvalidEntityID},
 		{
 			name:    "empty property name",
 			entity:  core.Entity{ID: room, Properties: map[string]core.Property{"": valid}},
