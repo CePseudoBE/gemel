@@ -160,6 +160,33 @@ func TestStatusCountsMQTTReadings(t *testing.T) {
 	}
 }
 
+func TestStatusShowsALostBrokerConnection(t *testing.T) {
+	srv, url := startBroker(t)
+	logs := newRecorder()
+	cfg := testConfig(url, newFakeStore(), slog.New(logs), mustParseID(t, "urn:ngsi-ld:Room:K2.05"))
+	status := ingest.NewStatus("mappings", "mqtt")
+	cfg.Statuses = map[string]*ingest.Status{testTopic: status}
+	startRun(t, cfg)
+	waitSubscribed(t, srv, testTopic)
+
+	for _, client := range srv.Clients.GetAll() {
+		if !client.Net.Inline {
+			client.Stop(errors.New("dropped by the test"))
+		}
+	}
+
+	poll(t, testDeadline, "the status to show the lost connection", func() bool { return status.Report().LastError != "" })
+	if got := status.Report(); got.Skipped != 0 || got.LastErrorAt.IsZero() {
+		t.Errorf("report = %+v, want a dated error and nothing skipped", got)
+	}
+	if !logs.hasMessage(slog.LevelWarn, "connection to the MQTT broker lost, reconnecting") {
+		t.Errorf("logs = %s, want a warning about the lost connection", logs.all())
+	}
+	poll(t, reconnectWindow, "the new connection to be logged", func() bool {
+		return strings.Count(logs.all(), "connected to the MQTT broker") == 2
+	})
+}
+
 func TestStatusCountsCollectorEmits(t *testing.T) {
 	h := newCollectorHarness()
 	cfg := h.config(func(ctx context.Context, emit ingest.EmitFunc) error {

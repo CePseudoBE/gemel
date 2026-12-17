@@ -121,6 +121,9 @@ func loadConfig(path string, now time.Time, lookupEnv func(string) (string, bool
 	if cfg.Gemel.StatusToken, err = expandSetting(cfg.Gemel.StatusToken, lookupEnv); err != nil {
 		return config{}, fmt.Errorf("load config %s: status token: %w", path, err)
 	}
+	if cfg.Gemel.BrokerURL, err = expandSetting(cfg.Gemel.BrokerURL, lookupEnv); err != nil {
+		return config{}, fmt.Errorf("load config %s: broker: %w", path, err)
+	}
 	if cfg.Gemel.PostgresURL, err = expandSetting(cfg.Gemel.PostgresURL, lookupEnv); err != nil {
 		return config{}, fmt.Errorf("load config %s: postgres: %w", path, err)
 	}

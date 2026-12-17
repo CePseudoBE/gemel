@@ -79,6 +79,21 @@ func TestLoadConfigReadsTheStatusTokenFromTheEnvironment(t *testing.T) {
 	}
 }
 
+func TestLoadConfigReadsTheBrokerFromTheEnvironment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gemel.yaml")
+	yaml := strings.Replace(validYAML, "broker: tcp://127.0.0.1:1883", "broker: tcp://plant:${MQTT_PASSWORD}@127.0.0.1:1883", 1)
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(path, time.Now(), func(name string) (string, bool) { return "s3cret", name == "MQTT_PASSWORD" })
+	if want := "tcp://plant:s3cret@127.0.0.1:1883"; err != nil || cfg.Gemel.BrokerURL != want {
+		t.Errorf("loadConfig() = %q, %v, want %q", cfg.Gemel.BrokerURL, err, want)
+	}
+	if _, err := loadConfig(path, time.Now(), noEnv); !errors.Is(err, gemel.ErrInvalidConfig) {
+		t.Errorf("loadConfig() without the variable = %v, want ErrInvalidConfig", err)
+	}
+}
+
 func TestLoadConfigReadsThePostgresURLFromTheEnvironment(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gemel.yaml")
 	yaml := strings.Replace(validYAML, "sqlite: gemel.db", "postgres: ${DATABASE_URL}", 1)

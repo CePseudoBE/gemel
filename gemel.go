@@ -357,6 +357,11 @@ func (cfg Config) validate(now time.Time) error {
 			return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 		}
 	}
+	if cfg.usesMQTT() {
+		if err := ingest.ValidateBrokerURL(cfg.BrokerURL); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+		}
+	}
 	for _, e := range cfg.Model {
 		if err := errors.Join(core.ValidateEntity(e), core.ValidateNotFuture(e, now)); err != nil {
 			return fmt.Errorf("%w: model entity %s: %w", ErrInvalidConfig, e.ID, err)

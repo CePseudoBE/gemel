@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,6 +22,7 @@ const (
 	disconnectQuiesceMillis = 250
 	defaultApplyTimeout     = 5 * time.Second
 	defaultRedeliveryDelay  = 5 * time.Second
+	maxReconnectInterval    = 30 * time.Second
 	maxMQTTStringBytes      = 65535
 	// subscriptionRefused is the MQTT 3.1.1 SUBACK failure code, which paho reports without an error.
 	subscriptionRefused = 0x80
@@ -74,6 +76,9 @@ func (cfg Config) validate() error {
 	case cfg.RedeliveryDelay < 0:
 		return fmt.Errorf("%w: negative redelivery delay", ErrInvalidConfig)
 	}
+	if err := ValidateBrokerURL(cfg.BrokerURL); err != nil {
+		return err
+	}
 	for topic := range cfg.Mappings {
 		if err := ValidateTopic(topic); err != nil {
 			return err
@@ -89,6 +94,21 @@ func (cfg Config) validate() error {
 		if err := source.Validate(); err != nil {
 			return fmt.Errorf("topic %q: %w", topic, err)
 		}
+	}
+	return nil
+}
+
+// ValidateBrokerURL reports a broker URL that the MQTT client cannot read or would read wrongly, wrapping ErrInvalidConfig.
+func ValidateBrokerURL(brokerURL string) error {
+	// The MQTT client also takes an address without a scheme.
+	if !strings.Contains(brokerURL, "://") {
+		brokerURL = "tcp://" + brokerURL
+	}
+	u, err := url.Parse(brokerURL)
+	// An unescaped '/', '?' or '#' in the password moves the rest of it, and the '@', out of the host part.
+	if err != nil || strings.Contains(u.Path+u.RawQuery+u.Fragment, "@") {
+		// The parse error would quote the password.
+		return fmt.Errorf("%w: the broker URL cannot be read; URL-escape special characters in the password", ErrInvalidConfig)
 	}
 	return nil
 }
@@ -133,7 +153,17 @@ func Run(ctx context.Context, cfg Config) error {
 		SetAutoAckDisabled(true).
 		SetAutoReconnect(true).
 		SetConnectTimeout(connectTimeout).
-		SetOnConnectHandler(func(client mqtt.Client) { subscribe(ctx, client, cfg.Logger, routes) }).
+		SetMaxReconnectInterval(maxReconnectInterval).
+		SetOnConnectHandler(func(client mqtt.Client) {
+			cfg.Logger.InfoContext(ctx, "connected to the MQTT broker")
+			subscribe(ctx, client, cfg.Logger, routes)
+		}).
+		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
+			cfg.Logger.WarnContext(ctx, "connection to the MQTT broker lost, reconnecting", "err", err)
+			for _, status := range cfg.Statuses {
+				status.recordFailure(0, fmt.Errorf("connection to the MQTT broker lost: %w", err), cfg.Now())
+			}
+		}).
 		// A topic left over from an earlier config would otherwise fill the broker's in-flight window.
 		SetDefaultPublishHandler(func(_ mqtt.Client, message mqtt.Message) {
 			cfg.Logger.WarnContext(ctx, "no mapping or source for topic, message skipped", "topic", message.Topic())
@@ -161,7 +191,8 @@ func Run(ctx context.Context, cfg Config) error {
 		})
 	}
 	if err := connect(ctx, client); err != nil {
-		return fmt.Errorf("connect to MQTT broker %s: %w", cfg.BrokerURL, err)
+		// The broker URL can hold a password, so it stays out of the error.
+		return fmt.Errorf("connect to MQTT broker: %w", err)
 	}
 	for {
 		select {

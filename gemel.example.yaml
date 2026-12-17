@@ -12,6 +12,7 @@ sqlite: gemel.db
 # postgres: ${GEMEL_POSTGRES_URL}
 
 # MQTT broker, needed by mappings and MQTT sources; a local mosquitto listens on port 1883 by default.
+# With a login: tcp://gemel:${GEMEL_MQTT_PASSWORD}@localhost:1883, URL-escaping special characters in the password.
 broker: tcp://localhost:1883
 
 # Name of the persistent MQTT session; readings whose write failed are redelivered under it.

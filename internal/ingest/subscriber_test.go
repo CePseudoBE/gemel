@@ -523,7 +523,7 @@ func TestRunUnreachableBroker(t *testing.T) {
 		t.Fatal(err)
 	}
 	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
-	cfg := testConfig("tcp://"+addr, newFakeStore(), slog.New(newRecorder()), room)
+	cfg := testConfig("tcp://plant:s3cret@"+addr, newFakeStore(), slog.New(newRecorder()), room)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -533,10 +533,34 @@ func TestRunUnreachableBroker(t *testing.T) {
 	select {
 	case err := <-done:
 		if err == nil {
-			t.Error("Run() = nil, want an error for an unreachable broker")
+			t.Fatal("Run() = nil, want an error for an unreachable broker")
+		}
+		if strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("Run() = %v, want an error without the broker password", err)
 		}
 	case <-time.After(testDeadline):
 		t.Fatal("Run did not return for an unreachable broker")
+	}
+}
+
+func TestValidateBrokerURL(t *testing.T) {
+	for _, valid := range []string{
+		"tcp://localhost:1883", "tcp://localhost:1883/", "localhost:1883", ":1883", "ws://localhost/mqtt",
+		"tcp://plant:ab%2Fcd@localhost:1883", "plant:secret@localhost:1883",
+	} {
+		if err := ingest.ValidateBrokerURL(valid); err != nil {
+			t.Errorf("ValidateBrokerURL(%q) = %v, want nil", valid, err)
+		}
+	}
+	for _, password := range []string{"ab%zz", "ab/cd", "12/cd", "12#cd", "12?cd"} {
+		err := ingest.ValidateBrokerURL("tcp://plant:" + password + "@localhost:1883")
+		if !errors.Is(err, ingest.ErrInvalidConfig) {
+			t.Errorf("ValidateBrokerURL() with password %q = %v, want ErrInvalidConfig", password, err)
+			continue
+		}
+		if strings.Contains(err.Error(), password) {
+			t.Errorf("ValidateBrokerURL() = %v, want an error without the password", err)
+		}
 	}
 }
 

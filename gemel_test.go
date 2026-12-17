@@ -194,6 +194,7 @@ func TestNewRejectsInvalidConfig(t *testing.T) {
 			c.SQLitePath, c.PostgresURL = "", "postgres://localhost:port/gemel"
 		}},
 		{"empty BrokerURL", func(_ *testing.T, c *gemel.Config) { c.BrokerURL = "" }},
+		{"unescaped broker password", func(_ *testing.T, c *gemel.Config) { c.BrokerURL = "tcp://plant:12#cd@localhost:1883" }},
 		{"mapping entity not declared", func(t *testing.T, c *gemel.Config) {
 			t.Helper()
 			c.Mappings[0].EntityID = mustEntityID(t, "urn:ngsi-ld:Room:unknown")
