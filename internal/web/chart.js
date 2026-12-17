@@ -2,7 +2,8 @@
 
 const chartHeight = 260;
 const chartMargin = { top: 14, right: 16, bottom: 28, left: 56 };
-const numberFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 });
+// Large values keep every whole digit and small ones keep 5 significant digits.
+const numberFormat = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5, maximumFractionDigits: 2, roundingPriority: "morePrecision" });
 const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 function svg(name, attributes, text) {
@@ -18,7 +19,8 @@ function svg(name, attributes, text) {
 
 // niceTicks returns round numbers that cover low to high in about four steps.
 function niceTicks(low, high) {
-  if (low === high) {
+  // Values that differ only by floating-point noise would need steps too small to count.
+  if (high - low <= Math.abs(low) * 1e-12) {
     const room = Math.abs(low) / 10 || 1;
     low -= room;
     high += room;

@@ -334,19 +334,23 @@ function applyChange(change) {
     if (attribute?.type !== "Property" || Date.parse(entity[name]?.observedAt) > Date.parse(attribute.observedAt)) {
       continue;
     }
-    entity[name] = attribute;
+    // The store keeps the first of two values observed at the same time.
+    if (entity[name]?.observedAt !== attribute.observedAt) {
+      entity[name] = attribute;
+    }
+    const { value } = entity[name];
     if (change.id !== selected) {
       continue;
     }
     renderEntity();
     const time = Date.parse(attribute.observedAt);
-    if (name !== property || !chart || chart.hourly || typeof attribute.value !== "number" || time <= (chart.points.at(-1)?.time ?? 0)) {
+    if (name !== property || !chart || chart.hourly || typeof value !== "number" || time <= (chart.points.at(-1)?.time ?? 0)) {
       continue;
     }
     const span = chart.to - chart.from;
     chart.to = Math.max(chart.to, time);
     chart.from = chart.to - span;
-    chart.points = chart.points.filter((p) => p.time >= chart.from).concat(time >= chart.from ? [{ time, value: attribute.value }] : []);
+    chart.points = chart.points.filter((p) => p.time >= chart.from).concat(time >= chart.from ? [{ time, value }] : []);
     renderChart();
   }
 }
