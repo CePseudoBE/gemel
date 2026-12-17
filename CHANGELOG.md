@@ -8,6 +8,9 @@ All notable changes to Gemel are documented here. The format follows
 
 ### Added
 
+- The viewer shows the building in 3D: each node of the GLB file is colored by a property or an alert, live, and a click
+  selects its entity.
+- The viewer lets admins of the whole twin upload, replace and delete 3D files, and links to login and logout.
 - Admins of the whole twin list, upload and delete 3D files over HTTP, under `/api/files`.
 - `GET /api/places` returns every place at once, and `GET /api/access` what the sender may do.
 - `objectstore.ObjectManager` with its contract suite, and `core.CanManageFiles`.

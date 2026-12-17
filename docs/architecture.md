@@ -12,7 +12,7 @@ at least two implementations in v1.
 
 ## Non-goals for v1
 
-No clustering, no full 3D viewer, no device management, no actuation (data flows in only),
+No clustering, no editing of 3D models, no device management, no actuation (data flows in only),
 no simulation, no archive to object storage, no IFC import.
 
 ## Core concepts
@@ -207,6 +207,8 @@ Not in v1: writing entities over HTTP, which needs a writing role; deleting old 
 | Sessions | In memory, 12 hours, in a Secure `__Host-` cookie, so login needs https or localhost. Grants are fixed at login. Sharing sessions between processes is out of scope, as clustering is |
 | S3 client | `minio-go`: far fewer dependencies than the AWS SDK. Folders end in `=` in object names, because file-backed servers cannot keep both `a` and `a/b` |
 | 3D files in S3 | Gemel passes them on instead of redirecting to the bucket: no CORS to configure, no S3 host in the `Content-Security-Policy`, and the bucket can stay private. Their traffic goes through Gemel |
+| 3D library | three.js, bundled into one committed file, so a build needs no JavaScript tools. It is loaded only when the twin has a 3D file |
+| Browser tests | `chromedp` with the installed Chrome, behind the `integration` tag, so `make check` needs no browser |
 | Model edits | Applied to stored entities at startup. The model owns relationships, places and anchors, and the properties without history: a property with history belongs to a source. What the model no longer names stays |
 | History layout | Long format through a `series` table (see Storage model) |
 | MQTT delivery | At least once: QoS 1, a persistent session under a stable client ID, and manual acks. A message is acknowledged once stored or skipped as invalid; a message whose store write fails stays unacknowledged, and ingest opens a new session after a short delay so the broker redelivers it. Messages on topics no longer configured are acknowledged and skipped. Idempotent history makes the redelivery safe. Set `clientID` when the hostname is not stable (containers) |

@@ -12,6 +12,8 @@
 <header>
   <h1>Gemel</h1>
   <p id="connection" role="status">Connecting</p>
+  <button id="files-button" type="button" hidden>3D files</button>
+  <a id="account" href="/login" hidden>Account</a>
 </header>
 <div class="layout">
   <nav aria-label="Entities">
@@ -21,6 +23,16 @@
     <div id="tree"></div>
   </nav>
   <main>
+    <section id="building" aria-labelledby="building-title" hidden>
+      <div class="section-head">
+        <h2 id="building-title">3D view</h2>
+        <label>Color by <select id="color-by"></select></label>
+      </div>
+      <p id="building-status" role="status"></p>
+      <div id="view3d" role="img" aria-label="The building in 3D; the list of entities holds the same places" hidden></div>
+      <p id="building-legend"></p>
+      <p id="building-hover"></p>
+    </section>
     <p id="message" role="status">Choose an entity.</p>
     <article id="entity" hidden>
       <h2 id="entity-name"></h2>
@@ -34,7 +46,7 @@
         </table>
       </div>
       <section id="history" aria-labelledby="history-title" hidden>
-        <div class="history-head">
+        <div class="section-head">
           <h3 id="history-title"></h3>
           <label>Period
             <select id="period">
@@ -60,7 +72,31 @@
     </article>
   </main>
 </div>
+<dialog id="files" aria-labelledby="files-title">
+  <div class="section-head">
+    <h2 id="files-title">3D files</h2>
+    <form method="dialog"><button>Close</button></form>
+  </div>
+  <form id="upload">
+    <label>File <input id="file" type="file" accept=".glb" required></label>
+    <label>Name in the model <input id="file-name" list="file-names" maxlength="120" required
+      pattern="[A-Za-z0-9_][A-Za-z0-9._\-]*(/[A-Za-z0-9_][A-Za-z0-9._\-]*)*" title="Letters, digits, '.', '_' and '-', in folders separated by '/'"></label>
+    <datalist id="file-names"></datalist>
+    <button>Upload</button>
+  </form>
+  <p id="files-missing"></p>
+  <p id="files-status" role="status"></p>
+  <div class="scroll">
+    <table id="files-table" hidden>
+      <caption>Stored files</caption>
+      <thead><tr><th scope="col">Name</th><th scope="col">Size</th><th scope="col">Changed</th><th scope="col">Used by</th><th scope="col"><span class="hidden-label">Actions</span></th></tr></thead>
+      <tbody id="files-list"></tbody>
+    </table>
+  </div>
+</dialog>
 <script src="/chart.js"></script>
 <script src="/app.js"></script>
+<script src="/building.js"></script>
+<script src="/files.js"></script>
 </body>
 </html>

@@ -12,6 +12,7 @@ const unitNames = {
 const collator = new Intl.Collator(undefined, { numeric: true });
 const byId = (id) => document.getElementById(id);
 const entities = new Map();
+const places = new Map();
 let selected = new URLSearchParams(location.search).get("id");
 let property = null;
 // chart is what drawChart shows; a live value is added to it, and the window is redrawn on resize.
@@ -29,8 +30,8 @@ function element(name, ...children) {
   return node;
 }
 
-async function getJSON(path) {
-  const response = await fetch(path);
+async function send(path, options) {
+  const response = await fetch(path, options);
   if (response.status === 401) {
     location.assign("/login");
     throw new Error("login required");
@@ -40,8 +41,10 @@ async function getJSON(path) {
     const problem = isJSON ? await response.json() : { title: `${response.status} ${response.statusText}` };
     throw new Error(problem.title + (problem.detail ? `: ${problem.detail}` : ""));
   }
-  return response.json();
+  return response;
 }
+
+const getJSON = async (path) => (await send(path)).json();
 
 const shortId = (id) => id.split(":").slice(3).join(":");
 const nameOf = (entity) => String(entity.name?.value ?? shortId(entity.id));
@@ -53,6 +56,9 @@ function show(value) {
 
 // loadEntities replaces everything known, because changes sent while the stream was down are not sent again.
 async function loadEntities() {
+  const [access, placeList] = await Promise.all([getJSON("/api/access"), getJSON("/api/places")]);
+  byId("account").hidden = !access.login;
+  byId("files-button").hidden = !access.manageFiles;
   const found = new Map();
   for (let offset = 0; ; offset += pageSize) {
     const page = await getJSON(`/ngsi-ld/v1/entities?limit=${pageSize}&offset=${offset}`);
@@ -63,8 +69,12 @@ async function loadEntities() {
   }
   entities.clear();
   found.forEach((entity, id) => entities.set(id, entity));
+  places.clear();
+  Object.entries(placeList).forEach(([id, place]) => places.set(id, place));
   renderTree();
   renderEntity();
+  showPlace();
+  showBuilding(building.failed);
 }
 
 // reload joins the calls made while one load runs, such as a burst of changes from new entities.
@@ -196,25 +206,13 @@ function placeText(place) {
   return place.node ? `Node ${place.node.node} of ${place.node.asset}` : "";
 }
 
-async function showPlace() {
-  const id = selected;
-  const line = byId("place");
-  line.replaceChildren();
-  try {
-    const place = await getJSON(`/api/places/${encodeURIComponent(id)}`);
-    if (id !== selected) {
-      return;
-    }
-    line.replaceChildren(placeText(place));
-    if (place.node?.hasFile) {
-      const button = element("a", "Download the 3D file");
-      button.href = `/api/places/${encodeURIComponent(id)}/file`;
-      line.append(" · ", button);
-    }
-  } catch (error) {
-    if (id === selected) {
-      line.textContent = `Cannot read the place: ${error.message}`;
-    }
+function showPlace() {
+  const place = places.get(selected);
+  byId("place").replaceChildren(place ? placeText(place) : "");
+  if (place?.node?.hasFile) {
+    const download = element("a", "Download the 3D file");
+    download.href = `/api/places/${encodeURIComponent(selected)}/file`;
+    byId("place").append(" · ", download);
   }
 }
 
@@ -224,19 +222,25 @@ function firstNumber(entity) {
     .sort(([, a], [, b]) => Date.parse(b.observedAt) - Date.parse(a.observedAt))[0]?.[0] ?? null;
 }
 
-function select(id) {
+function select(id, name) {
   selected = id;
   property = null;
   renderTree();
   renderEntity();
+  showBuilding();
   const entity = entities.get(id);
   if (!entity) {
     return;
   }
   showPlace();
-  showHistory(firstNumber(entity));
+  showHistory(name ?? firstNumber(entity));
   // While the stream is down, choosing an entity still shows its current values.
   getJSON(`/ngsi-ld/v1/entities/${encodeURIComponent(id)}`).then(applyChange, () => {});
+}
+
+function openEntity(id, name) {
+  history.pushState(null, "", `/?id=${encodeURIComponent(id)}`);
+  select(id, name);
 }
 
 async function readPoints(id, name, from, to, hourly) {
@@ -339,6 +343,9 @@ function applyChange(change) {
       entity[name] = attribute;
     }
     const { value } = entity[name];
+    if (places.get(change.id)?.node?.asset === building.asset) {
+      refreshBuilding();
+    }
     if (change.id !== selected) {
       continue;
     }
@@ -383,8 +390,7 @@ byId("tree").addEventListener("click", (event) => {
     return;
   }
   event.preventDefault();
-  history.pushState(null, "", a.href);
-  select(a.dataset.id);
+  openEntity(a.dataset.id);
   byId("tree").querySelector("[aria-current]")?.focus();
 });
 byId("properties").addEventListener("click", (event) => {

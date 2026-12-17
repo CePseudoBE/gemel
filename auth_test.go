@@ -173,7 +173,7 @@ func TestEveryRouteIsProtectedOrPublic(t *testing.T) {
 	public := []string{
 		// The link itself is the permission: it is signed and expires.
 		"GET /files/",
-		"GET /{$}", "GET /app.js", "GET /chart.js", "GET /app.css", "GET /icon.svg", "GET /healthz", "GET /readyz",
+		"GET /{$}", "GET /app.js", "GET /chart.js", "GET /building.js", "GET /files.js", "GET /view3d.js", "GET /three.js", "GET /app.css", "GET /icon.svg", "GET /healthz", "GET /readyz",
 		"GET /login", "POST /login", "POST /logout", "GET /login/oidc", "GET /login/oidc/callback",
 	}
 	// These only forward to the routes above.

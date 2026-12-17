@@ -18,13 +18,30 @@ package manager first (`brew install lefthook gitleaks`, or on Windows
 ```bash
 make tools   # installs golangci-lint, govulncheck, benchstat and the git hooks
 make check   # build, lint and unit tests: must pass before every PR
-make test-integration   # needs Docker
+make test-integration   # needs Docker, and Chrome for the viewer
 ```
 
 - Write tests first for logic in `core`.
 - A new adapter must pass its port's contract suite (for example `store/storetest`).
   Never modify a suite to make an adapter pass; open an issue if you think the suite is wrong.
 - Performance claims need benchmark numbers (`make bench` and benchstat).
+
+### Updating three.js
+
+The 3D view ships three.js as one committed file, `internal/web/three.js`: its license, then a bundle. Node.js is only
+needed to update it. In an empty folder, run `npm install three@<version>` and write `entry.js`:
+
+```js
+export {
+  AmbientLight, Box3, Box3Helper, Color, DirectionalLight, DoubleSide, MeshStandardMaterial, PerspectiveCamera, Raycaster,
+  Scene, Vector2, Vector3, WebGLRenderer,
+} from "three";
+export { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+export { OrbitControls } from "three/addons/controls/OrbitControls.js";
+```
+
+Bundle it with `npx esbuild entry.js --bundle --minify --format=esm --legal-comments=none --outfile=bundle.js`. Put the
+first comment of the current `three.js`, with the new version and the license of the package, in front of `bundle.js`.
 
 ## Commits and sign-off
 

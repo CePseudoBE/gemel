@@ -171,11 +171,15 @@ assets:
   folder: assets
 ```
 
-Upload the file that the `node` places of the model name; the viewer then links to it:
+Upload the GLB file that the `node` places of the model name. The viewer opens it, colors each node by a property or an
+alert, live, and a click on a node selects its entity:
 
 ```sh
 ./gemel upload building-k.glb path/to/building-k.glb
 ```
+
+With `auth:` set, an admin of the whole twin can also upload, replace and delete files in the viewer. Files compressed
+with Draco or Meshopt, files with KTX2 textures and files with several scenes do not open in the viewer.
 
 ## Facility setup
 
@@ -219,8 +223,8 @@ before opening Gemel to a network.
 | M2 | Ingestion: pull, push and MQTT from config files |
 | M3 | Facility tier: Postgres, S3, OIDC, roles |
 | M4 | v1 release |
-| M5 | Next: the building in 3D in the viewer, model updates that keep history |
-| M6 | Running unattended: silent sensor alerts, metrics, retention, backup |
+| M5 | The building in 3D in the viewer, model updates that keep history |
+| M6 | Next: running unattended, with silent sensor alerts, metrics, retention, backup |
 | M7 | A thousand sensors from a short config: topic patterns, limits, removal |
 
 The API is documented in [docs/api.md](docs/api.md). Details and gates: [docs/milestones.md](docs/milestones.md). Design: [docs/architecture.md](docs/architecture.md).

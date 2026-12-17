@@ -30,6 +30,7 @@ header {
 h1 { margin: 0; font-size: 1.1rem; }
 h2 { margin: 0; font-size: 1.5rem; line-height: 1.25; overflow-wrap: anywhere; }
 h3 { margin: 0; font-size: 1.05rem; }
+#building-title { font-size: 1.05rem; }
 p { margin: 0; }
 #connection, #list-status, #entity-id, #place, #history-note { color: var(--muted); font-size: .87rem; }
 #entity-id { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
@@ -67,8 +68,33 @@ tbody button { background: none; border: 0; padding: 0; color: var(--series); te
 tbody button[aria-pressed="true"] { font-weight: 600; text-decoration: none; }
 
 #history { margin-top: 2rem; }
-.history-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; }
-.history-head h3 { overflow-wrap: anywhere; }
+.section-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; }
+.section-head h3 { overflow-wrap: anywhere; }
+#building { margin-bottom: 1.75rem; }
+#building-status, #building-legend, #building-hover, #files-missing, #files-status { color: var(--muted); font-size: .87rem; }
+#view3d { height: min(26rem, 60vh); margin-top: .5rem; overflow: hidden; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
+#building:has(#view3d[hidden]) label { display: none; }
+#view3d canvas { display: block; cursor: pointer; }
+#building-legend { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1.25rem; margin-top: .4rem; font-variant-numeric: tabular-nums; }
+#building-hover { min-height: 1.5em; color: var(--text); }
+.swatch, .scale { display: inline-block; height: .8rem; border-radius: 2px; vertical-align: -.1rem; }
+.swatch { width: .8rem; margin-right: .4rem; }
+.scale { width: 8rem; margin: 0 .5rem; }
+
+#files-button { margin-left: auto; padding: .1rem .6rem; border: 1px solid var(--muted); border-radius: 4px; background: none; cursor: pointer; }
+#files-button[hidden] + #account { margin-left: auto; }
+#account { color: var(--series); }
+dialog { width: min(46rem, 94vw); padding: 1.25rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); }
+dialog::backdrop { background: rgb(0 0 0 / .45); }
+dialog button { cursor: pointer; }
+dialog form button { padding: .35rem .8rem; border: 1px solid var(--muted); border-radius: 4px; background: none; }
+dialog :disabled { opacity: .55; cursor: default; }
+#upload { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem 1rem; margin: 1rem 0 .5rem; }
+#upload label { display: grid; gap: .2rem; font-size: .87rem; color: var(--muted); }
+#upload input { max-width: 100%; }
+#files table { margin-top: 1rem; }
+.hidden-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
 details { margin-top: .75rem; }
 details > .scroll { max-height: 24rem; overflow-y: auto; }
 
