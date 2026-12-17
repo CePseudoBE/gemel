@@ -30,3 +30,11 @@ type EntityLister interface {
 	// List returns every entity with its current values, in the byte order of their IDs.
 	List(ctx context.Context) ([]core.Entity, error)
 }
+
+// EntityUpdater brings an edited building model to stored entities; it is apart from EntityStore so that older outside
+// adapters keep compiling.
+type EntityUpdater interface {
+	// Update revises each stored entity with core.Revise, all or none, and leaves history alone; entities names each one
+	// once. An unknown entity or isPartOf target fails with ErrNotFound; the caller rules out isPartOf cycles with core.OrderByPartOf.
+	Update(ctx context.Context, entities []core.Entity) error
+}

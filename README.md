@@ -89,9 +89,9 @@ and `postgres:` an address that it can reach. To build the image yourself, run `
 ## Your own twin
 
 Copy `gemel.example.yaml`, which describes every option, to `gemel.yaml`, and write your building model after
-`examples/building.yaml`. Gemel creates the entities of the model at startup and keeps the ones already stored: to
-change the place or the parent of a stored entity, start from a new database. The commands below
-are for a POSIX shell; on Windows, use Git Bash.
+`examples/building.yaml`. Gemel applies the model at startup: edit a name, a place or a parent, restart, and the
+stored entity follows with its history. Readings always win over the properties of the model, and an entity removed
+from the model stays. The commands below are for a POSIX shell; on Windows, use Git Bash.
 
 **MQTT.** The example config maps the topic `sensors/k205/temperature`. Start a broker such as
 [Mosquitto](https://mosquitto.org/download/) on port 1883, then Gemel:

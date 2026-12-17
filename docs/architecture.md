@@ -41,7 +41,7 @@ Rules for changes:
 | Package | Role | May import |
 | --- | --- | --- |
 | `core` | Entity, Property, Relationship, Place, Change, validation | standard library only |
-| `store` | `EntityStore`, `EntityLister`, `HistoryStore`, `SubscriptionStore` ports; `store/storetest` contract suite | `core` |
+| `store` | `EntityStore`, `EntityLister`, `EntityUpdater`, `HistoryStore`, `SubscriptionStore` ports; `store/storetest` contract suite | `core` |
 | `objectstore` | `ObjectStore` port | `core` |
 | `bus` | `EventBus` port | `core` |
 | `internal/<port>/<impl>` | Adapters: `store/memory`, `store/sqlite`, `store/postgres`, `objectstore/localfs`, `objectstore/s3`, `bus/memory` | `core` + own port |
@@ -205,5 +205,6 @@ Not in v1: writing entities over HTTP, which needs a writing role; deleting old 
 | Access control | A grant is a role over the whole twin or over one entity and what is part of it, checked along `isPartOf` by `core.CanRead` on every read. Outside a grant, an entity answers 404 like a missing one. No `auth` config leaves the API open, with a warning beyond localhost |
 | Sessions | In memory, 12 hours, in a Secure `__Host-` cookie, so login needs https or localhost. Grants are fixed at login. Sharing sessions between processes is out of scope, as clustering is |
 | S3 client | `minio-go`: far fewer dependencies than the AWS SDK. Folders end in `=` in object names, because file-backed servers cannot keep both `a` and `a/b` |
+| Model edits | Applied to stored entities at startup. The model owns relationships, places and anchors, and the properties without history: a property with history belongs to a source. What the model no longer names stays |
 | History layout | Long format through a `series` table (see Storage model) |
 | MQTT delivery | At least once: QoS 1, a persistent session under a stable client ID, and manual acks. A message is acknowledged once stored or skipped as invalid; a message whose store write fails stays unacknowledged, and ingest opens a new session after a short delay so the broker redelivers it. Messages on topics no longer configured are acknowledged and skipped. Idempotent history makes the redelivery safe. Set `clientID` when the hostname is not stable (containers) |

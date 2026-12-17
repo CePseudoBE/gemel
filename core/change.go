@@ -216,3 +216,19 @@ func isFinite(v Value) bool {
 	n, ok := v.Number()
 	return !ok || !math.IsNaN(n) && !math.IsInf(n, 0)
 }
+
+// Revise returns stored with the relationships, place and anchor of edited, and the properties of edited set whatever
+// their times; properties that edited does not name are kept.
+func Revise(stored, edited Entity) (Entity, error) {
+	if stored.ID != edited.ID {
+		return Entity{}, fmt.Errorf("%w: got %s, want %s", ErrIDMismatch, edited.ID, stored.ID)
+	}
+	if len(edited.Properties) > 0 {
+		properties := make(map[string]Property, len(stored.Properties)+len(edited.Properties))
+		maps.Copy(properties, stored.Properties)
+		maps.Copy(properties, edited.Properties)
+		stored.Properties = properties
+	}
+	stored.Relationships, stored.Place, stored.Anchor = edited.Relationships, edited.Place, edited.Anchor
+	return stored, ValidateEntity(stored)
+}

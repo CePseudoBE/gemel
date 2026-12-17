@@ -28,3 +28,7 @@ func TestSubscriptionStore(t *testing.T) {
 func TestEntityLister(t *testing.T) {
 	storetest.RunEntityLister(t, func(*testing.T) storetest.ListingStore { return memory.New() })
 }
+
+func TestEntityUpdater(t *testing.T) {
+	storetest.RunEntityUpdater(t, func(*testing.T) storetest.UpdatingStore { return memory.New() })
+}

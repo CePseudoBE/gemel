@@ -391,7 +391,7 @@ func readProperties(ctx context.Context, tx *sql.Tx, id core.EntityID) (map[stri
 func writeRelationships(ctx context.Context, tx *sql.Tx, e core.Entity) error {
 	if parent, ok := e.Relationships[core.IsPartOf]; ok {
 		if err := requireEntity(ctx, tx, parent); err != nil {
-			return fmt.Errorf("create %s: parent: %w", e.ID, err)
+			return fmt.Errorf("parent of %s: %w", e.ID, err)
 		}
 	}
 	for name, target := range e.Relationships {

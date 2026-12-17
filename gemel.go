@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -284,8 +283,9 @@ type Config struct {
 	BrokerURL string
 	// ClientID names the persistent MQTT session, so unacknowledged readings survive a restart; empty means "gemel-<hostname>".
 	ClientID string
-	// Model holds the entities of a building model, created at startup before Entities; a stored entity is
-	// kept as it is, with a warning when its relationships, place or anchor differ from the model.
+	// Model holds the entities of a building model, created at startup before Entities. A stored entity takes the
+	// relationships, place and anchor of the model, and its properties unless a reading was ever stored for them;
+	// its history, and whatever the model no longer names, stay.
 	Model []core.Entity
 	// Entities are created at startup if they do not exist yet.
 	Entities []core.EntityID
@@ -315,6 +315,7 @@ type Config struct {
 type closableStore interface {
 	store.EntityStore
 	store.EntityLister
+	store.EntityUpdater
 	store.HistoryStore
 	store.SubscriptionStore
 	Close() error
@@ -490,7 +491,7 @@ func New(ctx context.Context, cfg Config) (*Gemel, error) {
 	}
 	events := busmemory.New()
 	entities := publishingStore{closableStore: opened, events: events, logger: logger}
-	if err := createModel(ctx, entities, cfg.Model, logger); err != nil {
+	if err := applyModel(ctx, opened, cfg.Model, logger); err != nil {
 		return nil, errors.Join(err, entities.Close())
 	}
 	for _, id := range cfg.Entities {
@@ -652,7 +653,7 @@ func clientID(configured string) string {
 	return "gemel-" + host
 }
 
-// checkTargetsAgainstStore catches targets that clash with a stored entity kept over a changed model file.
+// checkTargetsAgainstStore catches targets that clash with a stored entity that the model no longer names.
 func checkTargetsAgainstStore(ctx context.Context, entities store.EntityStore, targets []target) error {
 	for _, t := range targets {
 		e, err := entities.Get(ctx, t.entityID)
@@ -662,52 +663,6 @@ func checkTargetsAgainstStore(ctx context.Context, entities store.EntityStore, t
 		if err := core.ValidateChangeName(e, t.property); err != nil {
 			return fmt.Errorf("%w: %s: %w", ErrInvalidConfig, t.origin, err)
 		}
-	}
-	return nil
-}
-
-// createModel checks every parent outside the model before writing, so a bad model leaves nothing behind.
-func createModel(ctx context.Context, entities store.EntityStore, model []core.Entity, logger *slog.Logger) error {
-	ordered, err := core.OrderByPartOf(model)
-	if err != nil {
-		return fmt.Errorf("%w: model: %w", ErrInvalidConfig, err)
-	}
-	for _, e := range ordered {
-		parent, ok := e.Relationships[core.IsPartOf]
-		if !ok || slices.ContainsFunc(model, func(m core.Entity) bool { return m.ID == parent }) {
-			continue
-		}
-		if _, err := entities.Get(ctx, parent); errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("%w: model entity %s: parent %s must be in the model or already stored", ErrInvalidConfig, e.ID, parent)
-		} else if err != nil {
-			return fmt.Errorf("read parent %s: %w", parent, err)
-		}
-	}
-	for _, e := range ordered {
-		err := entities.Create(ctx, e)
-		switch {
-		case err == nil:
-		case errors.Is(err, store.ErrAlreadyExists):
-			if err := warnIfChanged(ctx, entities, e, logger); err != nil {
-				return err
-			}
-		case errors.Is(err, store.ErrNotFound):
-			return fmt.Errorf("%w: model entity %s: parent must be in the model or already stored: %w", ErrInvalidConfig, e.ID, err)
-		default:
-			return fmt.Errorf("create model entity %s: %w", e.ID, err)
-		}
-	}
-	return nil
-}
-
-// warnIfChanged reports a model edit that startup does not apply, since only Create exists for relationships and places.
-func warnIfChanged(ctx context.Context, entities store.EntityStore, model core.Entity, logger *slog.Logger) error {
-	stored, err := entities.Get(ctx, model.ID)
-	if err != nil {
-		return fmt.Errorf("read model entity %s: %w", model.ID, err)
-	}
-	if !maps.Equal(stored.Relationships, model.Relationships) || stored.Place != model.Place || stored.Anchor != model.Anchor {
-		logger.WarnContext(ctx, "stored entity differs from the model file, keeping the stored one", "id", model.ID.String())
 	}
 	return nil
 }

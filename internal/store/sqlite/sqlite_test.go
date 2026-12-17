@@ -198,3 +198,16 @@ func TestEntityLister(t *testing.T) {
 		return s
 	})
 }
+
+func TestEntityUpdater(t *testing.T) {
+	storetest.RunEntityUpdater(t, func(t *testing.T) storetest.UpdatingStore {
+		t.Helper()
+		s := mustOpen(t, ":memory:")
+		t.Cleanup(func() {
+			if err := s.Close(); err != nil {
+				t.Errorf("Close() error = %v", err)
+			}
+		})
+		return s
+	})
+}

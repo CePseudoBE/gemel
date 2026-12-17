@@ -190,3 +190,10 @@ func TestEntityLister(t *testing.T) {
 		return mustOpen(t, newURL(t))
 	})
 }
+
+func TestEntityUpdater(t *testing.T) {
+	storetest.RunEntityUpdater(t, func(t *testing.T) storetest.UpdatingStore {
+		t.Helper()
+		return mustOpen(t, newURL(t))
+	})
+}

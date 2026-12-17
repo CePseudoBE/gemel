@@ -88,3 +88,28 @@ func (s *Store) Apply(_ context.Context, changes []core.Change) error {
 	maps.Copy(s.entities, updated)
 	return nil
 }
+
+// Update revises stored entities with core.Revise, all or none.
+func (s *Store) Update(_ context.Context, entities []core.Entity) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	updated := make(map[core.EntityID]core.Entity, len(entities))
+	for _, e := range entities {
+		stored, ok := s.entities[e.ID]
+		if !ok {
+			return fmt.Errorf("%w: %s", store.ErrNotFound, e.ID)
+		}
+		if parent, ok := e.Relationships[core.IsPartOf]; ok {
+			if _, found := s.entities[parent]; !found {
+				return fmt.Errorf("update %s: parent: %w: %s", e.ID, store.ErrNotFound, parent)
+			}
+		}
+		revised, err := core.Revise(stored, e)
+		if err != nil {
+			return fmt.Errorf("update %s: %w", e.ID, err)
+		}
+		updated[e.ID] = clone(revised)
+	}
+	maps.Copy(s.entities, updated)
+	return nil
+}
