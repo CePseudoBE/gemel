@@ -262,6 +262,29 @@ func TestWebhooksComeAndGo(t *testing.T) {
 	}
 }
 
+func TestWebhooksLogWhereDataGoes(t *testing.T) {
+	f := &subscriptions{}
+	var logs strings.Builder
+	w, stop := startFakeWebhooks(t, f, &logs, func(*http.Request) (*http.Response, error) { return accepted(), nil })
+	if err := w.Create(t.Context(), subscription(t, "new", "https://new.example/s3cret?key=s3cret")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Delete(t.Context(), f.stored[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+
+	got := logs.String()
+	for _, want := range []string{"webhook created", "host=new.example", "webhook deleted"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("logs = %s, want %q", got, want)
+		}
+	}
+	if strings.Contains(got, "s3cret") {
+		t.Errorf("logs = %s, want no path or query of an endpoint", got)
+	}
+}
+
 func TestDeleteTwiceStopsTheCallsOfAHalfFailedDelete(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := subscription(t, "1", "http://endpoint.test")

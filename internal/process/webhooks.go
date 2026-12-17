@@ -153,7 +153,11 @@ func (w *Webhooks) Create(ctx context.Context, s core.Subscription) error {
 	if err := w.cfg.Store.CreateSubscription(ctx, s); err != nil {
 		return err
 	}
-	return w.listen(s)
+	if err := w.listen(s); err != nil {
+		return err
+	}
+	w.cfg.Logger.InfoContext(ctx, "webhook created", "subscription", s.ID.String(), "host", hostOf(s.Endpoint))
+	return nil
 }
 
 // Delete forgets the subscription with id, also in the middle of a call.
@@ -170,6 +174,7 @@ func (w *Webhooks) Delete(ctx context.Context, id core.EntityID) error {
 	if stop, ok := w.stops[id]; ok {
 		stop()
 		delete(w.stops, id)
+		w.cfg.Logger.InfoContext(ctx, "webhook deleted", "subscription", id.String())
 	}
 	return err
 }
@@ -252,6 +257,15 @@ func (w *Webhooks) call(ctx context.Context, endpoint string, body []byte) (retr
 		return resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests, fmt.Errorf("status %d", resp.StatusCode)
 	}
 	return false, nil
+}
+
+// hostOf leaves out the path and query of an endpoint, which often hold a secret.
+func hostOf(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return ""
+	}
+	return u.Host
 }
 
 // withoutEndpoint keeps only errors made on this side, since others quote what the server sent, such as the path it was called on.

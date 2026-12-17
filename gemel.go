@@ -747,14 +747,17 @@ func (g *Gemel) routes(stop <-chan struct{}, webhooks *process.Webhooks) http.Ha
 
 // startWebhooks returns nil without auth, since nobody could then delete a subscription that sends data out.
 func (g *Gemel) startWebhooks(ctx context.Context) (*process.Webhooks, error) {
-	if g.auth != nil {
-		return process.StartWebhooks(ctx, process.WebhookConfig{
-			Store: g.store, Events: g.events, Render: api.Normalized, Now: g.now, Logger: g.logger,
-		})
-	}
 	stored, err := g.store.ListSubscriptions(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read subscriptions: %w", err)
+	}
+	if g.auth != nil {
+		if len(stored) > 0 {
+			g.logger.InfoContext(ctx, "calling the stored subscriptions", "subscriptions", len(stored))
+		}
+		return process.StartWebhooks(ctx, process.WebhookConfig{
+			Store: g.store, Events: g.events, Render: api.Normalized, Now: g.now, Logger: g.logger,
+		})
 	}
 	if len(stored) > 0 {
 		g.logger.WarnContext(ctx, "no auth is configured: the stored subscriptions are not called", "subscriptions", len(stored))
