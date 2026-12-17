@@ -25,7 +25,7 @@ import (
 	"github.com/CePseudoBE/gemel/store/storetest"
 )
 
-const image = "postgres:18-alpine"
+const image = "postgres:19-alpine"
 
 var (
 	serverURL   string

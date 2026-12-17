@@ -5,14 +5,15 @@
 # GEMEL_POSTGRES_PORT and GEMEL_S3_PORT change the ports.
 services:
   postgres:
-    image: postgres:18-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: gemel
       POSTGRES_PASSWORD: gemel
     ports:
       - "127.0.0.1:${GEMEL_POSTGRES_PORT:-5433}:5432"
     volumes:
-      - postgres:/var/lib/postgresql
+      # One volume per major version: Postgres does not start on the data of another one.
+      - postgres19:/var/lib/postgresql
     healthcheck:
       test: pg_isready -U gemel -h 127.0.0.1
       interval: 2s
@@ -30,5 +31,5 @@ services:
       - s3:/data
 
 volumes:
-  postgres:
+  postgres19:
   s3:

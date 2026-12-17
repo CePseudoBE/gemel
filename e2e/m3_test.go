@@ -31,7 +31,7 @@ const (
 
 func startPostgres(t *testing.T) string {
 	t.Helper()
-	container, err := testcontainers.Run(t.Context(), "postgres:18-alpine",
+	container, err := testcontainers.Run(t.Context(), "postgres:19-alpine",
 		testcontainers.WithExposedPorts("5432/tcp"),
 		testcontainers.WithEnv(map[string]string{"POSTGRES_PASSWORD": "gemel"}),
 		// The image starts Postgres twice, the first time only to initialize the database.
