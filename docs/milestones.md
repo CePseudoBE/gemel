@@ -50,7 +50,7 @@ Harvesters, subscriptions, the full embedded viewer, docs, release binaries and 
 **Gate:** a new user goes from download to live data by following the README. `e2e/m4_test.go` follows the
 quickstart: the example config alone brings the weather in, and a pushed reading raises an alert on the live stream.
 
-## M5 — The building in 3D (proposed)
+## M5 — The building in 3D
 
 The viewer shows the building itself, not only a tree and charts, and the building can change without
 losing its history.
@@ -76,12 +76,42 @@ To decide first:
 reading changes the color of its room, and a click on the room shows its history. After a restart with
 the room under another floor in the model file, the room has moved and its history is still there.
 
-## Later
+## M6 — Running unattended
 
-Not planned in a milestone yet, in no order:
+Gemel keeps running for months without someone reading its logs.
 
-- `GET /metrics` for Prometheus, and alerts for sensors that went silent.
-- One MQTT topic pattern for many sensors, instead of one mapping for each topic.
-- Automatic removal of old raw history.
-- Start without the MQTT broker and connect once it is there.
-- A limit on the entities that one `each:` source creates.
+- **Start in any order.** Without its MQTT broker, Gemel starts, serves what it has and connects once the
+  broker is there. An invalid config still stops it at once.
+- **Silent sensors.** An alert can watch the age of a value, so a sensor that stops sending raises one.
+- **Metrics.** `GET /metrics` gives Prometheus what each source stored and skipped, its last success, and
+  the notifications each webhook lost.
+- **Retention.** Raw history older than a configured age is removed, and the hourly values stay. Without
+  the setting, nothing is removed.
+- **Backup.** The docs explain how to back up and restore SQLite, Postgres and the 3D files.
+
+To decide first:
+
+- Who may read `/metrics`: an admin, a token as for `/api/sources`, or everyone on the local network.
+- What happens to a late reading older than the retention, which must not be counted twice in an hour.
+
+**Gate:** `e2e/m6_test.go` starts Gemel before its broker, then starts the broker: a reading arrives, and the
+metrics count it. When the sensor stops, its alert rises without any new reading. Raw values past the
+retention are gone, and their hourly values are still there.
+
+## M7 — A thousand sensors from a short config
+
+The facility tier holds in practice: about 1 000 sensors without a config of thousands of lines.
+
+- **Topic patterns.** One MQTT source covers many topics, and a part of the topic names the entity.
+- **Limits.** A source that creates entities stops at a configured number and reports what it skipped.
+- **Removal.** An admin of the whole twin deletes an entity with its history, such as one created by mistake.
+- **Entity lookup in one query.** A large payload no longer asks the store for each entity on its own.
+
+To decide first:
+
+- How removal and the grouped lookup enter the `store` port, whose API is stable since 1.0.0.
+- Whether entities of the model file can be removed over HTTP, since a restart creates them again.
+
+**Gate:** `e2e/m7_test.go` runs Gemel on Postgres with a config under 50 lines: 1 000 sensors with 3 values
+each publish on their own topics, and every value is served within 10 seconds. Sensors past the limit are
+refused and reported, and a removed entity is gone from every list.
