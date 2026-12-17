@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,9 @@ const (
 	secretLen = 32
 	// downloadTimeout replaces the server's write timeout, which is too short for a large 3D file.
 	downloadTimeout = 15 * time.Minute
+	temporaryPrefix = ".tmp-"
+	// abandonedAfter is far longer than an upload, since another process may be writing to the same folder.
+	abandonedAfter = 24 * time.Hour
 )
 
 // Config describes the folder and the address of its files; every field is required.
@@ -57,10 +61,40 @@ func Open(cfg Config) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open object folder: %w", err)
 	}
+	if err := removeAbandoned(root, cfg.Now().Add(-abandonedAfter)); err != nil {
+		return nil, errors.Join(fmt.Errorf("clean object folder: %w", err), root.Close())
+	}
 	secret := make([]byte, secretLen)
 	// crypto/rand.Read never returns an error.
 	_, _ = rand.Read(secret)
 	return &Store{root: root, baseURL: strings.TrimSuffix(cfg.BaseURL, "/"), secret: secret, now: cfg.Now, logger: cfg.Logger}, nil
+}
+
+// removeAbandoned removes what uploads cut by a crash left before the given time.
+func removeAbandoned(root *os.Root, before time.Time) error {
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), temporaryPrefix) {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.ModTime().After(before) {
+			continue
+		}
+		if err := root.Remove(entry.Name()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close releases the folder.
@@ -86,12 +120,68 @@ func fileName(key string) string {
 	return "=" + name.String() + "="
 }
 
+// keyOf is the reverse of fileName; it returns false for any other file in the folder.
+func keyOf(name string) (string, bool) {
+	var key strings.Builder
+	upper := false
+	for _, r := range strings.TrimSuffix(strings.TrimPrefix(name, "="), "=") {
+		switch {
+		case upper:
+			key.WriteString(strings.ToUpper(string(r)))
+			upper = false
+		case r == '!':
+			upper = true
+		case r == '+':
+			key.WriteByte('/')
+		default:
+			key.WriteRune(r)
+		}
+	}
+	return key.String(), objectstore.ValidateKey(key.String()) == nil && fileName(key.String()) == name
+}
+
+// List reads the folder; unfinished uploads are left out.
+func (s *Store) List(ctx context.Context) ([]objectstore.Object, error) {
+	entries, err := fs.ReadDir(s.root.FS(), ".")
+	if err != nil {
+		return nil, fmt.Errorf("list files: %w", err)
+	}
+	objects := make([]objectstore.Object, 0, len(entries))
+	for _, entry := range entries {
+		key, ok := keyOf(entry.Name())
+		if !ok {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list files: %w", err)
+		}
+		objects = append(objects, objectstore.Object{Key: key, Size: info.Size(), ModifiedAt: info.ModTime().UTC()})
+	}
+	slices.SortFunc(objects, func(a, b objectstore.Object) int { return strings.Compare(a.Key, b.Key) })
+	return objects, ctx.Err()
+}
+
+// Delete removes the file under key.
+func (s *Store) Delete(_ context.Context, key string) error {
+	if err := objectstore.ValidateKey(key); err != nil {
+		return err
+	}
+	if err := s.root.Remove(fileName(key)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("delete %s: %w", key, err)
+	}
+	return nil
+}
+
 // Put writes r to a temporary file, then renames it over key.
 func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
 	if err := objectstore.ValidateKey(key); err != nil {
 		return err
 	}
-	temporary := ".tmp-" + rand.Text()
+	temporary := temporaryPrefix + rand.Text()
 	if err := s.write(ctx, temporary, r); err != nil {
 		return errors.Join(fmt.Errorf("put %s: %w", key, err), s.root.Remove(temporary))
 	}

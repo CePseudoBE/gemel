@@ -692,7 +692,11 @@ func (g *Gemel) routes(stop <-chan struct{}, webhooks *process.Webhooks) http.Ha
 	handler := api.New(config)
 	routes.Handle("/ngsi-ld/", handler)
 	routes.Handle("/api/stream", handler)
+	routes.Handle("/api/places", handler)
 	routes.Handle("/api/places/", handler)
+	routes.Handle("/api/files", handler)
+	routes.Handle("/api/files/", handler)
+	routes.Handle("/api/access", handler)
 	if g.push != nil {
 		routes.Handle("POST /ingest/{source}", g.push)
 	}

@@ -113,3 +113,23 @@ func TestUploadInSeveralParts(t *testing.T) {
 		t.Errorf("parts left behind: %s, %v", upload.Key, upload.Err)
 	}
 }
+
+func TestObjectManager(t *testing.T) {
+	storetest.RunObjectManager(t, func(t *testing.T) storetest.ManagedStore {
+		t.Helper()
+		s, _, _ := newStore(t)
+		return s
+	})
+}
+
+func TestListLeavesOutOtherObjects(t *testing.T) {
+	s, admin, bucket := newStore(t)
+	for _, name := range []string{"plain/folder.glb", "with space"} {
+		if _, err := admin.PutObject(t.Context(), bucket, name, bytes.NewReader([]byte("x")), 1, minio.PutObjectOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if objects, err := s.List(t.Context()); err != nil || len(objects) != 0 {
+		t.Errorf("List() = %v, %v, want nothing", objects, err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -150,5 +151,46 @@ func TestUnreadableFileIsNotReportedAsMissing(t *testing.T) {
 	}
 	if code := get(t, s, http.MethodGet, signed).Code; code != http.StatusInternalServerError || !strings.Contains(logs.String(), "a.glb") {
 		t.Errorf("unreadable folder = %d with logs %q, want 500 and the file name", code, logs.String())
+	}
+}
+
+func TestObjectManager(t *testing.T) {
+	storetest.RunObjectManager(t, func(t *testing.T) storetest.ManagedStore {
+		t.Helper()
+		return open(t, t.TempDir(), time.Now)
+	})
+}
+
+func TestListLeavesOutOtherFiles(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir, time.Now)
+	for _, name := range []string{".tmp-ABC", "notes.txt", "=a!=", "=a", "=!1=", "=..+a="} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if objects, err := s.List(t.Context()); err != nil || len(objects) != 0 {
+		t.Errorf("List() = %v, %v, want nothing", objects, err)
+	}
+}
+
+func TestOpenRemovesAbandonedUploads(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	for name, age := range map[string]time.Duration{".tmp-OLD": 25 * time.Hour, ".tmp-RUNNING": time.Hour, "notes.txt": 25 * time.Hour} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, now, now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open(t, dir, func() time.Time { return now })
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].Name() != ".tmp-RUNNING" || entries[1].Name() != "notes.txt" {
+		t.Errorf("folder holds %v, want the running upload and the other file", entries)
 	}
 }

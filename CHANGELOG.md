@@ -8,12 +8,17 @@ All notable changes to Gemel are documented here. The format follows
 
 ### Added
 
+- Admins of the whole twin list, upload and delete 3D files over HTTP, under `/api/files`.
+- `GET /api/places` returns every place at once, and `GET /api/access` what the sender may do.
+- `objectstore.ObjectManager` with its contract suite, and `core.CanManageFiles`.
 - `store.EntityUpdater` with its contract suite, and `core.Revise`.
 - `broker:` reads `${NAME}` from the environment, so the MQTT password can stay out of the config file.
 - The log and `GET /api/sources` show a lost MQTT connection, and the log names the host of each new webhook.
 
 ### Changed
 
+- 3D files in S3 pass through Gemel instead of a redirect to the bucket. The S3 keys now also need the right to list
+  the bucket and to delete its objects.
 - An edited model file now reaches the entities already stored, at the next start: their relationships, place and
   anchor, and the properties that never had a reading. History stays. The first start after the upgrade applies every
   edit made since the entities were created, and moving an entity also moves it between the grants of `auth:`.

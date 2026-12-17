@@ -2,12 +2,14 @@ package gemel_test
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CePseudoBE/gemel"
 	"github.com/CePseudoBE/gemel/core"
@@ -58,4 +60,51 @@ func TestNewRejectsInvalidAssets(t *testing.T) {
 			t.Errorf("%s: the model was stored before the config was checked: %v", name, err)
 		}
 	}
+}
+
+func TestAdminManagesFilesOverHTTP(t *testing.T) {
+	cfg := authConfig(t)
+	cfg.Assets = &gemel.Assets{Folder: filepath.Join(t.TempDir(), "assets")}
+	cfg.Model[0].Place = core.Place{Kind: core.PlaceModelNode, Node: core.ModelNode{Asset: "building-k.glb", Node: "Floor_1"}}
+	addr, cancel, done := serveInBackground(t, newGemel(t, cfg))
+	send := func(method, path, token, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, "http://"+addr+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		answer, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(answer)
+	}
+	const file, floorFile = "/api/files/building-k.glb", "/api/places/" + floor1URN + "/file"
+	for _, step := range []struct {
+		method, path, token string
+		want                int
+		contains            string
+	}{
+		{http.MethodPut, file, viewerKey, http.StatusForbidden, ""},
+		{http.MethodGet, floorFile, viewerKey, http.StatusNotFound, ""},
+		{http.MethodPut, file, adminKey, http.StatusNoContent, ""},
+		{http.MethodGet, floorFile, viewerKey, http.StatusOK, "glTF"},
+		{http.MethodGet, "/api/files", adminKey, http.StatusOK, `"building-k.glb"`},
+		{http.MethodGet, "/api/places", viewerKey, http.StatusOK, `"Floor_1"`},
+		{http.MethodGet, "/api/access", adminKey, http.StatusOK, `"manageFiles":true`},
+		{http.MethodDelete, file, adminKey, http.StatusNoContent, ""},
+		{http.MethodGet, floorFile, viewerKey, http.StatusNotFound, ""},
+	} {
+		if code, body := send(step.method, step.path, step.token, "glTF"); code != step.want || !strings.Contains(body, step.contains) {
+			t.Errorf("%s %s = %d %q, want %d with %q", step.method, step.path, code, body, step.want, step.contains)
+		}
+	}
+	cancel()
+	requireServeReturnsNil(t, done)
 }

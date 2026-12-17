@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/CePseudoBE/gemel/core"
@@ -13,11 +14,6 @@ import (
 
 // fileLinkTTL only has to outlive the redirect, because a download that has started runs to its end.
 const fileLinkTTL = time.Minute
-
-// Files hands out temporary links to the 3D files that places name.
-type Files interface {
-	SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error)
-}
 
 // place has the members of the building model file: one of gps, local and node, or none.
 type place struct {
@@ -52,6 +48,10 @@ func (h handler) getPlace(w http.ResponseWriter, r *http.Request, id core.Entity
 	if !ok {
 		return
 	}
+	h.writeJSON(ctx, w, http.StatusOK, h.placeBody(p))
+}
+
+func (h handler) placeBody(p core.Place) place {
 	var body place
 	switch p.Kind {
 	case core.PlaceNone:
@@ -62,10 +62,29 @@ func (h handler) getPlace(w http.ResponseWriter, r *http.Request, id core.Entity
 	case core.PlaceModelNode:
 		body.Node = &nodePlace{Asset: p.Node.Asset, Node: p.Node.Node, HasFile: h.hasFile(p)}
 	}
-	h.writeJSON(ctx, w, http.StatusOK, body)
+	return body
 }
 
-// getPlaceFile redirects to a fresh link, so that a page left open never holds an expired one.
+// listPlaces returns the places of every entity that the sender may read and that has one, by entity ID.
+func (h handler) listPlaces(w http.ResponseWriter, r *http.Request) {
+	grants, ok := h.identify(w, r)
+	if !ok {
+		return
+	}
+	entities, ok := h.readableEntities(r.Context(), w, grants, entityQuery{})
+	if !ok {
+		return
+	}
+	places := make(map[string]place)
+	for _, e := range entities {
+		if e.Place.Kind != core.PlaceNone {
+			places[e.ID.String()] = h.placeBody(e.Place)
+		}
+	}
+	h.writeJSON(r.Context(), w, http.StatusOK, places)
+}
+
+// getPlaceFile redirects to a fresh link, so that a page left open never holds an expired one; a link to another server is followed here.
 func (h handler) getPlaceFile(w http.ResponseWriter, r *http.Request, id core.EntityID) {
 	ctx := r.Context()
 	p, ok := h.placeOf(ctx, w, id)
@@ -80,6 +99,10 @@ func (h handler) getPlaceFile(w http.ResponseWriter, r *http.Request, id core.En
 	if err != nil {
 		h.Logger.ErrorContext(ctx, "sign file link", "id", id.String(), "err", err)
 		h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)
+		return
+	}
+	if target, err := url.Parse(link); err != nil || target.Host != "" {
+		h.relayFile(w, r, link)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

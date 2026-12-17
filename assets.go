@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/CePseudoBE/gemel/core"
+	"github.com/CePseudoBE/gemel/internal/api"
 	"github.com/CePseudoBE/gemel/internal/objectstore/localfs"
 	"github.com/CePseudoBE/gemel/internal/objectstore/s3"
 	"github.com/CePseudoBE/gemel/objectstore"
@@ -24,12 +25,13 @@ type S3 = s3.Config
 type Assets struct {
 	// Folder is created if missing; Gemel serves its files through links that expire.
 	Folder string
-	S3     *S3
+	// S3 is a bucket that only Gemel talks to: it passes the files on to the browsers.
+	S3 *S3
 }
 
 // openAssets is an object store, with the handler of its own links when it has one.
 type openAssets struct {
-	objectstore.ObjectStore
+	api.Files
 	files http.Handler
 	close func() error
 }
@@ -54,13 +56,13 @@ func (a Assets) open(now func() time.Time, logger *slog.Logger) (*openAssets, er
 		if err != nil {
 			return nil, fmt.Errorf("assets: %w", err)
 		}
-		return &openAssets{ObjectStore: bucket, close: func() error { return nil }}, nil
+		return &openAssets{Files: bucket, close: func() error { return nil }}, nil
 	}
 	folder, err := localfs.Open(localfs.Config{Folder: a.Folder, BaseURL: filesPath, Now: now, Logger: logger})
 	if err != nil {
 		return nil, fmt.Errorf("assets: %w", err)
 	}
-	return &openAssets{ObjectStore: folder, files: http.StripPrefix(filesPath, folder), close: folder.Close}, nil
+	return &openAssets{Files: folder, files: http.StripPrefix(filesPath, folder), close: folder.Close}, nil
 }
 
 // Upload stores a 3D file under key, the asset name used by the places of the building model, replacing any previous one.

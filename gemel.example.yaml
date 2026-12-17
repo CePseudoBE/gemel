@@ -26,7 +26,7 @@ broker: tcp://localhost:1883
 #   folder: assets                            # from the folder of this config file, created if missing
 # assets:
 #   s3:
-#     endpoint: https://s3.eu-west-3.amazonaws.com    # browsers download from it, so they must reach it too
+#     endpoint: https://s3.eu-west-3.amazonaws.com    # only Gemel talks to it; the keys list, read, write and delete
 #     region: eu-west-3
 #     bucket: gemel
 #     accessKey: ${S3_ACCESS_KEY}

@@ -10,7 +10,6 @@ import (
 	"github.com/CePseudoBE/gemel/core"
 )
 
-// shortcut: filtering the whole twin here suits tens of thousands of entities, push the filters into the stores beyond that.
 func (h handler) queryEntities(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	grants, ok := h.identify(w, r)
@@ -27,22 +26,8 @@ func (h handler) queryEntities(w http.ResponseWriter, r *http.Request) {
 		h.refuseQuery(ctx, w, err)
 		return
 	}
-	entities, err := h.listEntities(ctx)
-	if errors.Is(err, errBusy) {
-		h.writeBusy(ctx, w, "Too many entity queries")
-		return
-	}
-	if err != nil {
-		if ctx.Err() == nil {
-			h.Logger.ErrorContext(ctx, "list entities", "err", err)
-		}
-		h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)
-		return
-	}
-	matches, err := h.filter(entities, grants, q)
-	if err != nil {
-		h.Logger.ErrorContext(ctx, "check access", "err", err)
-		h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)
+	matches, ok := h.readableEntities(ctx, w, grants, q)
+	if !ok {
 		return
 	}
 	if q.count {
@@ -55,6 +40,31 @@ func (h handler) queryEntities(w http.ResponseWriter, r *http.Request) {
 		page = append(page, Normalized(e))
 	}
 	h.writeJSON(ctx, w, http.StatusOK, page)
+}
+
+// readableEntities returns the entities that match q and that grants cover, or answers the request and returns false.
+//
+// shortcut: filtering the whole twin here suits tens of thousands of entities, push the filters into the stores beyond that.
+func (h handler) readableEntities(ctx context.Context, w http.ResponseWriter, grants []core.Grant, q entityQuery) ([]core.Entity, bool) {
+	entities, err := h.listEntities(ctx)
+	if errors.Is(err, errBusy) {
+		h.writeBusy(ctx, w, "Too many entity queries")
+		return nil, false
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			h.Logger.ErrorContext(ctx, "list entities", "err", err)
+		}
+		h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)
+		return nil, false
+	}
+	matches, err := h.filter(entities, grants, q)
+	if err != nil {
+		h.Logger.ErrorContext(ctx, "check access", "err", err)
+		h.writeJSON(ctx, w, http.StatusInternalServerError, internalError)
+		return nil, false
+	}
+	return matches, true
 }
 
 // parseQueryString fails where r.URL.Query would silently drop a parameter, and with it a filter.

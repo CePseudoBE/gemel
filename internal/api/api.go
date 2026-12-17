@@ -81,6 +81,12 @@ type handler struct {
 	listSlot chan struct{}
 	// streamSlots bounds the open streams.
 	streamSlots chan struct{}
+	// uploadSlots bounds the uploads, each of which may hold a part in memory.
+	uploadSlots chan struct{}
+	// relaySlots bounds the files that are passed on.
+	relaySlots chan struct{}
+	// relay reads the files that are kept on another server.
+	relay *http.Client
 }
 
 // New returns a handler for the NGSI-LD routes and the live stream; NGSI-LD routes outside the supported subset answer 501.
@@ -91,6 +97,9 @@ func New(cfg Config) http.Handler {
 		answerSlots:  make(chan struct{}, maxHistoryAnswers),
 		listSlot:     make(chan struct{}, 1),
 		streamSlots:  make(chan struct{}, maxStreams),
+		uploadSlots:  make(chan struct{}, maxUploads),
+		relaySlots:   make(chan struct{}, maxRelays),
+		relay:        newRelay(),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ngsi-ld/v1/entities", h.queryEntities)
@@ -101,6 +110,11 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /ngsi-ld/v1/subscriptions/{id}", h.forSubscribers(h.getSubscription))
 	mux.HandleFunc("DELETE /ngsi-ld/v1/subscriptions/{id}", h.forSubscribers(h.deleteSubscription))
 	mux.HandleFunc("GET /api/stream", h.stream)
+	mux.HandleFunc("GET /api/access", h.getAccess)
+	mux.HandleFunc("GET /api/files", h.forFileManagers(h.listFiles))
+	mux.HandleFunc("PUT /api/files/{key...}", h.forFileManagers(h.putFile))
+	mux.HandleFunc("DELETE /api/files/{key...}", h.forFileManagers(h.deleteFile))
+	mux.HandleFunc("GET /api/places", h.listPlaces)
 	mux.HandleFunc("GET /api/places/{id}", h.forEntity(h.getPlace))
 	mux.HandleFunc("GET /api/places/{id}/file", h.forEntity(h.getPlaceFile))
 	mux.HandleFunc("/ngsi-ld/", h.notImplemented)

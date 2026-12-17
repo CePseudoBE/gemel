@@ -6,12 +6,12 @@ unknown parameters of the entity list, answer `501 Not Implemented`. Other route
 
 ## Access
 
-Without `auth:` in the config, every reading route is open and subscriptions are refused. With it, send
+Without `auth:` in the config, every reading route is open and subscriptions are refused, and so is managing 3D files. With it, send
 the session cookie of `/login` or `Authorization: Bearer <API key>`:
 
 - no login or key: `401`
 - an entity outside your grants: `404`, as if it did not exist. Lists, counts and streams leave it out.
-- too many requests at once for history, entity lists or streams: `503` with `Retry-After`.
+- too many requests at once for history, entity lists, streams or 3D files: `503` with `Retry-After`.
 
 Log out, or see who you are, at `/login`.
 
@@ -88,8 +88,24 @@ read the entities each time the stream opens. Gemel closes a stream that cannot 
 ## Places and 3D files
 
 `GET /api/places/{id}` returns the place of an entity as the building model file writes it: `gps`, `local`,
-`node`, or `{}` without one. When `node.hasFile` is true, `GET /api/places/{id}/file` redirects to the 3D file,
-through a link that expires after one minute. The link answers `404` until someone uploads the file.
+`node`, or `{}` without one. `GET /api/places` returns the places of every entity you may read, by entity ID; entities
+without a place are left out.
+
+When `node.hasFile` is true, `GET /api/places/{id}/file` leads to the 3D file: follow its redirect, which expires after
+one minute. With S3, Gemel passes the file on itself, so nobody else needs access to the bucket. The answer is `404`
+until someone uploads the file. Whoever may read an entity may read the whole file that its place names.
+
+Admins of the whole twin manage the files, with `auth:` and `assets:` configured:
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/files` | Name, size in bytes and last change of every file |
+| `PUT /api/files/{name}` | Store the request body under this name, replacing any previous file; at most 1 GiB, within 15 minutes, two at a time |
+| `DELETE /api/files/{name}` | Remove the file |
+
+```sh
+curl -T building-k.glb -H "Authorization: Bearer $GEMEL_ADMIN_KEY" http://127.0.0.1:8080/api/files/building-k.glb
+```
 
 ## Other routes
 
@@ -97,5 +113,6 @@ through a link that expires after one minute. The link answers `404` until someo
 | --- | --- |
 | `POST /ingest/{source}` | Readings for a push source, with its token |
 | `GET /api/sources` | What each source stored and skipped: the status token, or an admin of the whole twin |
+| `GET /api/access` | Whether `/login` exists, and whether you may manage the 3D files |
 | `GET /healthz` | 200 while Gemel runs |
 | `GET /readyz` | 200 while the database answers, else 503 |

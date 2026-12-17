@@ -13,7 +13,7 @@ import (
 	"github.com/CePseudoBE/gemel/internal/api"
 )
 
-type fakeFiles struct{}
+type fakeFiles struct{ api.Files }
 
 func (fakeFiles) SignedURL(_ context.Context, key string, ttl time.Duration) (string, error) {
 	return "/files/" + key + "?for=" + ttl.String(), nil

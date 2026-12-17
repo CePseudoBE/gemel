@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,7 +27,7 @@ const (
 	partSize = 16 << 20
 )
 
-// Config names an existing bucket and the keys that may read and write it and abort multipart uploads.
+// Config names an existing bucket and the keys that may list, read, write and delete its objects and abort multipart uploads.
 type Config struct {
 	// Endpoint is the server without the bucket, such as "https://s3.eu-west-3.amazonaws.com"; on AWS, Region decides the host.
 	Endpoint  string
@@ -90,6 +91,38 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {
 	options := minio.PutObjectOptions{ContentType: "application/octet-stream", PartSize: partSize}
 	if _, err := s.client.PutObject(ctx, s.bucket, objectName(key), wrappedErrors{r}, unknownSize, options); err != nil {
 		return fmt.Errorf("put %s: %w", key, err)
+	}
+	return nil
+}
+
+// List reads the whole bucket, where objects that Gemel did not write are left out.
+func (s *Store) List(ctx context.Context) ([]objectstore.Object, error) {
+	var objects []objectstore.Object
+	for info := range s.client.ListObjectsIter(ctx, s.bucket, minio.ListObjectsOptions{Recursive: true}) {
+		if info.Err != nil {
+			return nil, fmt.Errorf("list files: %w", info.Err)
+		}
+		key := strings.ReplaceAll(info.Key, "=/", "/")
+		if objectstore.ValidateKey(key) != nil || objectName(key) != info.Key {
+			continue
+		}
+		objects = append(objects, objectstore.Object{Key: key, Size: info.Size, ModifiedAt: info.LastModified.UTC()})
+	}
+	// The client ends the listing without an error when ctx is done between two pages.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("list files: %w", err)
+	}
+	slices.SortFunc(objects, func(a, b objectstore.Object) int { return strings.Compare(a.Key, b.Key) })
+	return objects, nil
+}
+
+// Delete removes the object under key; a versioned bucket keeps its old versions.
+func (s *Store) Delete(ctx context.Context, key string) error {
+	if err := objectstore.ValidateKey(key); err != nil {
+		return err
+	}
+	if err := s.client.RemoveObject(ctx, s.bucket, objectName(key), minio.RemoveObjectOptions{}); err != nil {
+		return fmt.Errorf("delete %s: %w", key, err)
 	}
 	return nil
 }

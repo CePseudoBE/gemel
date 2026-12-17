@@ -32,6 +32,22 @@ type ObjectStore interface {
 	SignedURL(ctx context.Context, key string, ttl time.Duration) (string, error)
 }
 
+// Object is one stored file.
+type Object struct {
+	Key string
+	// Size is in bytes.
+	Size       int64
+	ModifiedAt time.Time
+}
+
+// ObjectManager lists and removes files; it is apart from ObjectStore so that older outside adapters keep compiling.
+type ObjectManager interface {
+	// List returns every file, in the byte order of their keys; what Put could not have stored is left out.
+	List(ctx context.Context) ([]Object, error)
+	// Delete removes the file under key; a missing one is not an error.
+	Delete(ctx context.Context, key string) error
+}
+
 var validKey = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$`)
 
 // ValidateKey accepts '/'-separated names of letters, digits, '.', '_' and '-' that start with a letter, a digit or '_'.

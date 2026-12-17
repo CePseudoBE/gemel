@@ -66,6 +66,11 @@ func CanSubscribe(grants []Grant) bool {
 	return CanReadSources(grants)
 }
 
+// CanManageFiles reports whether one of grants is an admin role over every entity, since one file may show the whole twin.
+func CanManageFiles(grants []Grant) bool {
+	return CanReadSources(grants)
+}
+
 // CanReadSources reports whether one of grants is an admin role over every entity, which the source status needs.
 func CanReadSources(grants []Grant) bool {
 	return slices.Contains(grants, Grant{Role: RoleAdmin})
