@@ -35,20 +35,9 @@ jobs:
 
   image:
     needs: archives
-    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    steps:
-      - uses: actions/checkout@v7
-      - run: echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - run: docker buildx create --use
-      - run: |
-          version=${GITHUB_REF_NAME#v}
-          docker buildx build --push --platform linux/amd64,linux/arm64 \
-            --build-arg VERSION="$version" --build-arg COMMIT="$(git rev-parse --short HEAD)" \
-            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
-            --label org.opencontainers.image.licenses=Apache-2.0 \
-            --tag "ghcr.io/cepseudobe/gemel:$version" --tag ghcr.io/cepseudobe/gemel:latest .
+    uses: ./.github/workflows/image.yml
+    with:
+      tag: ${{ github.ref_name }}
