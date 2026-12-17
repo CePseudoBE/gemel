@@ -75,6 +75,8 @@ type handler struct {
 	Config
 	// historySlots bounds concurrent history queries, which share the store with ingest writes.
 	historySlots chan struct{}
+	// answerSlots bounds the history answers in memory.
+	answerSlots chan struct{}
 	// listSlot lets one request at a time read the whole twin.
 	listSlot chan struct{}
 	// streamSlots bounds the open streams.
@@ -86,6 +88,7 @@ func New(cfg Config) http.Handler {
 	h := handler{
 		Config:       cfg,
 		historySlots: make(chan struct{}, maxHistoryQueries),
+		answerSlots:  make(chan struct{}, maxHistoryAnswers),
 		listSlot:     make(chan struct{}, 1),
 		streamSlots:  make(chan struct{}, maxStreams),
 	}
@@ -234,6 +237,10 @@ func (h handler) writeJSON(ctx context.Context, w http.ResponseWriter, status in
 		status = http.StatusInternalServerError
 		body, _ = json.Marshal(internalError)
 	}
+	h.writeBody(ctx, w, status, body)
+}
+
+func (h handler) writeBody(ctx context.Context, w http.ResponseWriter, status int, body []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// What one person may read must not reach another through a shared cache.

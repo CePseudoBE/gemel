@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,6 +44,9 @@ func (f *fakeHistory) Range(_ context.Context, id core.EntityID, property string
 		return nil, f.err
 	}
 	points := f.points[property]
+	for len(points) > 0 && points[0].ObservedAt.Before(from) {
+		points = points[1:]
+	}
 	return points[:min(limit, len(points))], nil
 }
 
@@ -65,7 +69,22 @@ func TestGetTemporalEntity(t *testing.T) {
 	room := mustParseID(t, "urn:ngsi-ld:Room:K2.05")
 	many := make([]store.Point, 100_001)
 	for i := range many {
-		many[i] = store.Point{ObservedAt: t0.Add(time.Duration(i) * time.Second), Value: core.NumberValue(1)}
+		many[i] = store.Point{ObservedAt: t0.Add(time.Duration(i) * time.Millisecond), Value: core.NumberValue(1)}
+	}
+	texts := make([]store.Point, 2049)
+	for i := range texts {
+		texts[i] = store.Point{ObservedAt: t0.Add(time.Duration(i) * time.Second), Value: core.TextValue(strings.Repeat("a", 4096))}
+	}
+	year := make([]core.HourlyBucket, 400*24)
+	for i := range year {
+		year[i] = core.HourlyBucket{Hour: t0.Add(time.Duration(i) * time.Hour), Avg: 1, Min: 1, Max: 1, Count: 1}
+	}
+	var halfCalls []rangeCall
+	for page := range 6 {
+		halfCalls = append(halfCalls, rangeCall{id: room, property: "half", from: t0, to: t0.Add(3 * time.Hour), limit: 10_000})
+		if page > 0 {
+			halfCalls[page].from = many[page*10_000-1].ObservedAt.Add(time.Nanosecond)
+		}
 	}
 	history := func() *fakeHistory {
 		return &fakeHistory{
@@ -74,8 +93,15 @@ func TestGetTemporalEntity(t *testing.T) {
 				"state": {{ObservedAt: t0, Value: core.TextValue("open")}},
 				"many":  many,
 				"half":  many[:50_000],
+				"rest":  many[50_000:100_000],
+				"over":  many[50_000:],
+				"texts": texts,
+				"fits":  texts[:2048],
 			},
 			buckets: map[string][]core.HourlyBucket{
+				"year1": year,
+				"year2": year,
+				"year3": year,
 				"co2": {
 					{Hour: t0, Avg: 450, Min: 400, Max: 500, Count: 2},
 					{Hour: t0.Add(2 * time.Hour), Avg: 700, Min: 700, Max: 700, Count: 1},
@@ -153,18 +179,22 @@ func TestGetTemporalEntity(t *testing.T) {
 			history:    history(),
 			path:       "/ngsi-ld/v1/temporal/entities/urn:ngsi-ld:Room:K2.05?timerel=between&timeAt=2026-01-01T11:00:00%2B01:00&endTimeAt=2026-01-01T13:00:00Z&attrs=co2",
 			wantStatus: http.StatusOK,
-			wantCalls:  []rangeCall{{id: room, property: "co2", from: t0, to: t0.Add(3 * time.Hour), limit: 100_001}},
+			wantCalls:  []rangeCall{{id: room, property: "co2", from: t0, to: t0.Add(3 * time.Hour), limit: 10_000}},
 		},
 		{
-			name:       "budget shrinks across attributes",
+			name:       "values read in pages",
 			history:    history(),
 			path:       base + between + "&attrs=half,co2",
 			wantStatus: http.StatusOK,
-			wantCalls: []rangeCall{
-				{id: room, property: "half", from: t0, to: t0.Add(3 * time.Hour), limit: 100_001},
-				{id: room, property: "co2", from: t0, to: t0.Add(3 * time.Hour), limit: 50_001},
-			},
+			wantCalls:  append(halfCalls, rangeCall{id: room, property: "co2", from: t0, to: t0.Add(3 * time.Hour), limit: 10_000}),
 		},
+		{name: "exactly the point budget across attributes", history: history(), path: base + between + "&attrs=half,rest", wantStatus: http.StatusOK},
+		{name: "one point over the budget across attributes", history: history(), path: base + between + "&attrs=half,over", wantStatus: http.StatusBadRequest, wantErrorType: problemBase + "BadRequestData"},
+		{name: "hourly values within the budget", history: history(), path: base + between + aggregated + "&aggrMethods=avg,min,max,totalCount&attrs=year1,year2", wantStatus: http.StatusOK},
+		{name: "hourly values over the budget", history: history(), path: base + between + aggregated + "&aggrMethods=avg,min,max,totalCount&attrs=year1,year2,year3", wantStatus: http.StatusBadRequest, wantErrorType: problemBase + "BadRequestData"},
+		{name: "exactly the text budget", history: history(), path: base + between + "&attrs=fits", wantStatus: http.StatusOK},
+		{name: "one text over the budget", history: history(), path: base + between + "&attrs=texts", wantStatus: http.StatusBadRequest, wantErrorType: problemBase + "BadRequestData"},
+		{name: "text over the budget across attributes", history: history(), path: base + between + "&attrs=fits,state", wantStatus: http.StatusBadRequest, wantErrorType: problemBase + "BadRequestData"},
 		{
 			name:       "hourly range passed to the store",
 			history:    history(),
@@ -295,4 +325,54 @@ func TestGetTemporalEntityLimitsConcurrentQueries(t *testing.T) {
 	if code := serve().Code; code != http.StatusOK {
 		t.Errorf("query after release: status %d, want 200", code)
 	}
+}
+
+// stuckWriter is a reader that takes nothing of the answer until release is closed.
+type stuckWriter struct {
+	*httptest.ResponseRecorder
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (s stuckWriter) Write(body []byte) (int, error) {
+	s.writing <- struct{}{}
+	<-s.release
+	return s.ResponseRecorder.Write(body)
+}
+
+func TestSlowReadersLeaveHistoryToOthers(t *testing.T) {
+	const maxAnswers = 8
+	handler := api.New(api.Config{Entities: &fakeStore{}, History: emptyHistory{}, Logger: slog.New(slog.DiscardHandler)})
+	url := "/ngsi-ld/v1/temporal/entities/urn:ngsi-ld:Room:K2.05?timerel=between&timeAt=2026-01-01T10:00:00Z&endTimeAt=2026-01-01T11:00:00Z&attrs=co2"
+	status := func() int {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, url, nil))
+		return rec.Code
+	}
+	writing, release := make(chan struct{}), make(chan struct{})
+	var readers sync.WaitGroup
+	for i := range maxAnswers {
+		if code := status(); code != http.StatusOK {
+			t.Errorf("query beside %d slow readers = %d, want 200", i, code)
+		}
+		readers.Go(func() {
+			handler.ServeHTTP(stuckWriter{httptest.NewRecorder(), writing, release}, httptest.NewRequest(http.MethodGet, url, nil))
+		})
+		<-writing
+	}
+	if code := status(); code != http.StatusServiceUnavailable {
+		t.Errorf("query beside %d slow readers = %d, want 503", maxAnswers, code)
+	}
+	close(release)
+	readers.Wait()
+	if code := status(); code != http.StatusOK {
+		t.Errorf("query after the slow readers = %d, want 200", code)
+	}
+}
+
+// emptyHistory is safe for concurrent use, unlike fakeHistory, which records its calls.
+type emptyHistory struct{ store.HistoryStore }
+
+func (emptyHistory) Range(context.Context, core.EntityID, string, time.Time, time.Time, int) ([]store.Point, error) {
+	return nil, nil
 }

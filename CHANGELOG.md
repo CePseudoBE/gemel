@@ -13,11 +13,13 @@ All notable changes to Gemel are documented here. The format follows
 
 ### Changed
 
+- A history answer holds at most 8 MB of text values; a longer one is refused with 400.
 - Gemel tries a lost MQTT broker again at least every 30 seconds instead of every 10 minutes.
 
 ### Fixed
 
 - Postgres stores a payload of 1,000 entities in time: each batch takes a few statements instead of several per reading.
+- A few requests for long text histories no longer take gigabytes of memory, and slow readers leave history to others.
 - The error for an unreachable MQTT broker no longer contains the broker URL and its password.
 - A broker URL with unescaped special characters in its password is refused at startup.
 - An entity without an ID is refused instead of breaking every entity list.

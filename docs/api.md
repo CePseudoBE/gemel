@@ -47,7 +47,8 @@ curl "http://127.0.0.1:8080/ngsi-ld/v1/entities?type=Room&q=co2%3E=1000"
 ## History
 
 `GET /ngsi-ld/v1/temporal/entities/{id}` needs `attrs` (at most 16 names), `timerel=between`, `timeAt`
-and `endTimeAt`. It returns every value, over at most 7 days and 100,000 values; a longer answer is refused with `400`. With `options=aggregatedValues`,
+and `endTimeAt`. It returns every value, over at most 7 days, 100,000 values and 8 MB of text; a longer
+answer is refused with `400`. With `options=aggregatedValues`,
 `aggrPeriodDuration=PT1H` and `aggrMethods` among `avg,min,max,totalCount`, it returns hourly values,
 over at most 400 days.
 
