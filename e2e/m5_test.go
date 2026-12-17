@@ -154,6 +154,10 @@ readings:
 func openBrowser(t *testing.T) context.Context {
 	t.Helper()
 	options := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.Flag("enable-unsafe-swiftshader", true), chromedp.WindowSize(1280, 1100))
+	// Ubuntu lets only the packaged Chrome build a sandbox, and Chromium would be found first.
+	if path, err := exec.LookPath("google-chrome"); err == nil {
+		options = append(options, chromedp.ExecPath(path))
+	}
 	allocator, cancelAllocator := chromedp.NewExecAllocator(t.Context(), options...)
 	t.Cleanup(cancelAllocator)
 	ctx, cancel := chromedp.NewContext(allocator)

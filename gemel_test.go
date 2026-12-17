@@ -904,7 +904,8 @@ func TestNewCreatesTheModel(t *testing.T) {
 }
 
 func TestNewAppliesAnEditedModelToAStoredDatabase(t *testing.T) {
-	cfg := validConfig(t, "tcp://127.0.0.1:1883")
+	_, brokerURL := startBroker(t)
+	cfg := validConfig(t, brokerURL)
 	floor, otherFloor := mustEntityID(t, "urn:ngsi-ld:Floor:k2"), mustEntityID(t, "urn:ngsi-ld:Floor:k3")
 	for _, parent := range []core.EntityID{floor, otherFloor} {
 		cfg.Model = []core.Entity{{ID: floor}, {ID: otherFloor}, modelRoom(t, parent, 1)}
