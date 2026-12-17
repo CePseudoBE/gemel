@@ -78,7 +78,7 @@ mkdir config
 cp -r examples/building.yaml examples/sources config/
 sed 's/127.0.0.1:8080/0.0.0.0:8080/' examples/quickstart.yaml > config/gemel.yaml
 docker run -d --name gemel -p 127.0.0.1:8080:8080 -v gemel-data:/data -v "$PWD/config:/etc/gemel:ro" \
-  ghcr.io/cepseudobe/gemel:1.0.0
+  ghcr.io/cepseudobe/gemel:1.1.0
 docker logs gemel
 ```
 

@@ -6,6 +6,11 @@ All notable changes to Gemel are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-17
+
+Milestone M5: the building in 3D. Before upgrading, read the first two entries under "Changed": S3 keys need more
+rights, and edits of the model file now reach the stored entities.
+
 ### Added
 
 - The viewer shows the building in 3D: each node of the GLB file is colored by a property or an alert, live, and a click
