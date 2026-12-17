@@ -1,7 +1,6 @@
 package ingest
 
 import (
-	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -31,7 +30,7 @@ type PushConfig struct {
 	History store.HistoryStore
 	Now     func() time.Time
 	Logger  *slog.Logger
-	// ApplyTimeout bounds the history and store writes of each payload; zero means 5 seconds.
+	// ApplyTimeout bounds the history and store writes of each payload, and apart from them each entity lookup; zero means 5 seconds.
 	ApplyTimeout time.Duration
 }
 
@@ -113,10 +112,10 @@ func (h *pushHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no valid reading in the payload", http.StatusBadRequest)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), h.cfg.ApplyTimeout)
-	defer cancel()
-	writes := Config{Store: h.cfg.Store, History: h.cfg.History, createEntities: push.Source.Each != nil}
-	changes, skipped, err := write(ctx, writes, changes)
+	writes := Config{Store: h.cfg.Store, History: h.cfg.History, ApplyTimeout: h.cfg.ApplyTimeout, createEntities: push.Source.Each != nil}
+	changes, skipped, err := write(r.Context(), writes, changes)
+	// Finding a thousand entities can outlast the server's write timeout, and the sender would never learn that they are stored.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(answerTimeout))
 	for _, err := range skipped {
 		logger.WarnContext(r.Context(), "invalid reading skipped", "err", err)
 	}

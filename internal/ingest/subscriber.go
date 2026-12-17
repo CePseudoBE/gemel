@@ -22,6 +22,7 @@ const (
 	disconnectQuiesceMillis = 250
 	defaultApplyTimeout     = 5 * time.Second
 	defaultRedeliveryDelay  = 5 * time.Second
+	answerTimeout           = 5 * time.Second
 	maxReconnectInterval    = 30 * time.Second
 	maxMQTTStringBytes      = 65535
 	// subscriptionRefused is the MQTT 3.1.1 SUBACK failure code, which paho reports without an error.
@@ -46,7 +47,7 @@ type Config struct {
 	History store.HistoryStore
 	Now     func() time.Time
 	Logger  *slog.Logger
-	// ApplyTimeout bounds the history and store writes of each reading; zero means 5 seconds.
+	// ApplyTimeout bounds the history and store writes of each message, and apart from them each entity lookup; zero means 5 seconds.
 	ApplyTimeout time.Duration
 	// Statuses maps a topic to the status its messages update; a topic without one is not tracked.
 	Statuses map[string]*Status
@@ -277,9 +278,7 @@ func handle(ctx context.Context, cfg Config, logger *slog.Logger, status *Status
 	for _, err := range errs {
 		logger.WarnContext(ctx, "invalid reading skipped", "err", err)
 	}
-	applyCtx, cancel := context.WithTimeout(ctx, cfg.ApplyTimeout)
-	defer cancel()
-	changes, skipped, err := write(applyCtx, cfg, changes)
+	changes, skipped, err := write(ctx, cfg, changes)
 	for _, err := range skipped {
 		logger.WarnContext(ctx, "invalid reading skipped", "err", err)
 	}
@@ -312,7 +311,7 @@ func write(ctx context.Context, cfg Config, changes []core.Change) ([]core.Chang
 	if !cfg.createEntities {
 		return changes, nil, appendThenApply(ctx, cfg, changes)
 	}
-	kept, skipped, err := prepareEntities(ctx, cfg.Store, changes)
+	kept, skipped, err := prepareEntities(ctx, cfg, changes)
 	if err != nil {
 		return nil, skipped, err
 	}
@@ -322,7 +321,7 @@ func write(ctx context.Context, cfg Config, changes []core.Change) ([]core.Chang
 	return kept, skipped, appendThenApply(ctx, cfg, kept)
 }
 
-func prepareEntities(ctx context.Context, entities store.EntityStore, changes []core.Change) ([]core.Change, []error, error) {
+func prepareEntities(ctx context.Context, cfg Config, changes []core.Change) ([]core.Change, []error, error) {
 	known := make(map[core.EntityID]core.Entity)
 	var kept []core.Change
 	var skipped []error
@@ -330,7 +329,7 @@ func prepareEntities(ctx context.Context, entities store.EntityStore, changes []
 		entity, ok := known[c.EntityID]
 		if !ok {
 			var err error
-			if entity, err = getOrCreate(ctx, entities, c.EntityID); err != nil {
+			if entity, err = getOrCreate(ctx, cfg, c.EntityID); err != nil {
 				return nil, skipped, err
 			}
 			known[c.EntityID] = entity
@@ -344,8 +343,11 @@ func prepareEntities(ctx context.Context, entities store.EntityStore, changes []
 	return kept, skipped, nil
 }
 
-func getOrCreate(ctx context.Context, entities store.EntityStore, id core.EntityID) (core.Entity, error) {
-	entity, err := entities.Get(ctx, id)
+// getOrCreate has its own timeout, since a payload can name too many entities for one.
+func getOrCreate(ctx context.Context, cfg Config, id core.EntityID) (core.Entity, error) {
+	ctx, cancel := context.WithTimeout(ctx, cfg.ApplyTimeout)
+	defer cancel()
+	entity, err := cfg.Store.Get(ctx, id)
 	if !errors.Is(err, store.ErrNotFound) {
 		if err != nil {
 			return core.Entity{}, fmt.Errorf("read entity %s: %w", id, err)
@@ -353,13 +355,15 @@ func getOrCreate(ctx context.Context, entities store.EntityStore, id core.Entity
 		return entity, nil
 	}
 	entity = core.Entity{ID: id}
-	if err := entities.Create(ctx, entity); err != nil && !errors.Is(err, store.ErrAlreadyExists) {
+	if err := cfg.Store.Create(ctx, entity); err != nil && !errors.Is(err, store.ErrAlreadyExists) {
 		return core.Entity{}, fmt.Errorf("create entity %s: %w", id, err)
 	}
 	return entity, nil
 }
 
 func appendThenApply(ctx context.Context, cfg Config, changes []core.Change) error {
+	ctx, cancel := context.WithTimeout(ctx, cfg.ApplyTimeout)
+	defer cancel()
 	if err := cfg.History.Append(ctx, changes); err != nil {
 		return fmt.Errorf("append to history: %w", err)
 	}

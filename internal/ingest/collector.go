@@ -118,9 +118,7 @@ func emitChanges(ctx context.Context, cfg CollectorConfig, changes []core.Change
 		change.Property.ObservedAt = observedAt
 		checked[i] = change
 	}
-	ctx, cancel := context.WithTimeout(ctx, cfg.ApplyTimeout)
-	defer cancel()
-	err := appendThenApply(ctx, Config{Store: cfg.Store, History: cfg.History}, checked)
+	err := appendThenApply(ctx, Config{Store: cfg.Store, History: cfg.History, ApplyTimeout: cfg.ApplyTimeout}, checked)
 	switch {
 	case err == nil:
 		cfg.Status.recordStored(len(checked), now)

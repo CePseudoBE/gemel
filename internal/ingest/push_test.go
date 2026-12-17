@@ -1,6 +1,7 @@
 package ingest_test
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/CePseudoBE/gemel/core"
@@ -82,6 +84,67 @@ func TestPushStoresTheReadingsOfAPayload(t *testing.T) {
 	}
 	if got, want := calls.get(), []string{"append 2", "apply 2"}; !slices.Equal(got, want) {
 		t.Errorf("calls = %v, want %v", got, want)
+	}
+}
+
+// slowStore takes a while to find each entity.
+type slowStore struct {
+	*fakeStore
+	delay time.Duration
+}
+
+func (s slowStore) Get(ctx context.Context, id core.EntityID) (core.Entity, error) {
+	select {
+	case <-ctx.Done():
+		return core.Entity{}, ctx.Err()
+	case <-time.After(s.delay):
+		return core.Entity{ID: id}, nil
+	}
+}
+
+func TestPushOfManyEntitiesOutlastsOneApplyTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := pushConfig(t, nil, newRecorder())
+		cfg.Store = slowStore{newFakeStore(), 2 * time.Second}
+		cfg.Sources = map[string]ingest.PushSource{"sparc": {Token: pushToken, Source: sparcSource(t)}}
+		var elements []string
+		for _, id := range []string{"a", "b", "c", "d"} {
+			elements = append(elements, `{"device_id": "urn:ngsi-ld:Device:`+id+`", "time": "2026-01-01T00:00:00Z", "measurements": {"t": {"value": 1, "unit": "CEL"}}}`)
+		}
+
+		rec := push(t, mustPushHandler(t, cfg), "sparc", pushToken, "application/json", "["+strings.Join(elements, ",")+"]")
+
+		if rec.Code != http.StatusAccepted {
+			t.Errorf("status = %d, want 202; body %q", rec.Code, rec.Body)
+		}
+	})
+}
+
+func TestPushAnswersAfterTheServerWriteTimeout(t *testing.T) {
+	cfg := pushConfig(t, nil, newRecorder())
+	cfg.Store = slowStore{newFakeStore(), 300 * time.Millisecond}
+	cfg.Sources = map[string]ingest.PushSource{"sparc": {Token: pushToken, Source: sparcSource(t)}}
+	mux := http.NewServeMux()
+	mux.Handle("POST /ingest/{source}", mustPushHandler(t, cfg))
+	server := httptest.NewUnstartedServer(mux)
+	server.Config.WriteTimeout = 100 * time.Millisecond
+	server.Start()
+	defer server.Close()
+	body := `[{"device_id": "urn:ngsi-ld:Device:a", "time": "2026-01-01T00:00:00Z", "measurements": {"t": {"value": 1, "unit": "CEL"}}}]`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/ingest/sparc", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+pushToken)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatalf("no answer after a slow write: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Errorf("status = %d, want 202", resp.StatusCode)
 	}
 }
 

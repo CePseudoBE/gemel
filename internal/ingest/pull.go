@@ -43,7 +43,7 @@ type PullConfig struct {
 	// After waits between polls; nil means time.After.
 	After  func(d time.Duration) <-chan time.Time
 	Logger *slog.Logger
-	// ApplyTimeout bounds the history and store writes of each response; zero means 5 seconds.
+	// ApplyTimeout bounds the history and store writes of each response, and apart from them each entity lookup; zero means 5 seconds.
 	ApplyTimeout time.Duration
 	// Status is updated after each poll; nil means not tracked.
 	Status *Status
