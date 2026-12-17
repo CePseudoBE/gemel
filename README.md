@@ -12,7 +12,7 @@ webhooks, access limited to parts of the building, and a live viewer, all in tha
 - **One process to start.** SQLite and a local folder for a researcher with ten sensors;
   Postgres, S3 and OIDC for a facility team with a thousand.
 - **Run it or extend it.** Use the binary with config files, or import it as a Go library
-  to add your own collectors, harvesters and storage adapters.
+  to add your own collectors and harvesters.
 - **Data in space.** Entities form a hierarchy (site, building, floor, room, device),
   each with a GPS or local position and an optional link to a node in a 3D model.
 - **Standard API.** A documented subset of NGSI-LD, so existing tools can read your twin.

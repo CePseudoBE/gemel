@@ -4,6 +4,25 @@ All notable changes to Gemel are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `broker:` reads `${NAME}` from the environment, so the MQTT password can stay out of the config file.
+- The log and `GET /api/sources` show a lost MQTT connection, and the log names the host of each new webhook.
+
+### Changed
+
+- Gemel tries a lost MQTT broker again at least every 30 seconds instead of every 10 minutes.
+
+### Fixed
+
+- The error for an unreachable MQTT broker no longer contains the broker URL and its password.
+- A broker URL with unescaped special characters in its password is refused at startup.
+- An entity without an ID is refused instead of breaking every entity list.
+- The viewer no longer freezes on a chart of almost equal values, shows large numbers in full, and keeps
+  the stored value when two readings have the same time.
+
 ## [1.0.0] - 2026-12-16
 
 Milestone M4: first stable release.

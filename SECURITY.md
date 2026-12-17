@@ -11,7 +11,7 @@ Only the latest release receives security fixes.
   address that only the proxy reaches.
 - Limit the rate of `/login` and the paths below it in the proxy. Gemel checks only a few logins
   at a time to protect itself, so a flood can keep people from logging in.
-- Keep password hashes, tokens and the OIDC client secret in the environment (`${NAME}`).
+- Keep password hashes, tokens, the MQTT password and the OIDC client secret in the environment (`${NAME}`).
 - Sessions last 12 hours and live in memory: a restart logs everyone out, and a person removed at
   the OIDC provider keeps access until the session ends. Restart Gemel to cut access at once.
 - An entity that someone may read names its parent and its other relationships, even when they are
@@ -23,6 +23,9 @@ Only the latest release receives security fixes.
   per address in the proxy.
 - An admin of the whole twin can create subscriptions, which make Gemel call any http or https address it
   can reach, on private networks too. Subscriptions do not work without `auth:`.
+- A subscription outlives the admin who created it. After removing an admin, review
+  `GET /ngsi-ld/v1/subscriptions` and delete what is no longer wanted. The log names the host of each
+  new webhook, and counts the stored ones at startup.
 
 ## Reporting a vulnerability
 
