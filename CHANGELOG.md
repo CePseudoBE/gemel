@@ -17,6 +17,7 @@ All notable changes to Gemel are documented here. The format follows
 
 ### Fixed
 
+- Postgres stores a payload of 1,000 entities in time: each batch takes a few statements instead of several per reading.
 - The error for an unreachable MQTT broker no longer contains the broker URL and its password.
 - A broker URL with unescaped special characters in its password is refused at startup.
 - An entity without an ID is refused instead of breaking every entity list.

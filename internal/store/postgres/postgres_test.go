@@ -67,29 +67,29 @@ func runWithServer(m *testing.M) (int, error) {
 }
 
 // newURL returns a connection URL whose search_path is a new empty schema.
-func newURL(t *testing.T) string {
-	t.Helper()
+func newURL(tb testing.TB) string {
+	tb.Helper()
 	db, err := sql.Open("pgx", serverURL)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	defer db.Close()
 	name := fmt.Sprintf("test_%d", schemaCount.Add(1))
-	if _, err := db.ExecContext(t.Context(), "CREATE SCHEMA "+name); err != nil {
-		t.Fatal(err)
+	if _, err := db.ExecContext(tb.Context(), "CREATE SCHEMA "+name); err != nil {
+		tb.Fatal(err)
 	}
 	return serverURL + "&search_path=" + name
 }
 
-func mustOpen(t *testing.T, url string) *postgres.Store {
-	t.Helper()
-	s, err := postgres.Open(t.Context(), url)
+func mustOpen(tb testing.TB, url string) *postgres.Store {
+	tb.Helper()
+	s, err := postgres.Open(tb.Context(), url)
 	if err != nil {
-		t.Fatalf("Open() error = %v", err)
+		tb.Fatalf("Open() error = %v", err)
 	}
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		if err := s.Close(); err != nil {
-			t.Errorf("Close() error = %v", err)
+			tb.Errorf("Close() error = %v", err)
 		}
 	})
 	return s

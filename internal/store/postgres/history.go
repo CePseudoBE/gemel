@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -30,7 +32,7 @@ func (s *Store) Append(ctx context.Context, changes []core.Change) error {
 	}
 	var err error
 	for range maxAppendTries {
-		if err = s.write(ctx, changes, appendReading); !isMissingPartition(err) {
+		if err = s.write(ctx, changes, appendReadings); !isMissingPartition(err) {
 			return err
 		}
 	}
@@ -121,46 +123,130 @@ func nanos(t time.Time) string {
 	return strconv.FormatInt(t.UnixNano(), 10)
 }
 
-func appendReading(ctx context.Context, tx *sql.Tx, seriesID int64, c core.Change) error {
-	number, encoded, err := encodeValue(c.Property.Value)
-	if err != nil {
-		return fmt.Errorf("append %s of %s: %w", c.Name, c.EntityID, err)
-	}
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO history (series_id, observed_at, value_num, value_json) VALUES ($1, $2, $3, $4)
-		ON CONFLICT (series_id, observed_at) DO NOTHING`,
-		seriesID, c.Property.ObservedAt.UnixNano(), number, encoded)
-	if err != nil {
-		return fmt.Errorf("append %s of %s: %w", c.Name, c.EntityID, err)
-	}
-	inserted, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("append %s of %s: %w", c.Name, c.EntityID, err)
-	}
-	if inserted == 0 || !number.Valid {
-		return nil
-	}
-	return rollUp(ctx, tx, seriesID, core.Hour(c.Property.ObservedAt), number.Float64)
+type readingKey struct {
+	seriesID, observedAt int64
 }
 
-func rollUp(ctx context.Context, tx *sql.Tx, seriesID int64, hour time.Time, v float64) error {
-	bucket := core.HourlyBucket{Hour: hour}
-	err := tx.QueryRowContext(ctx,
-		`SELECT avg, min, max, count FROM history_hourly WHERE series_id = $1 AND hour = $2`,
-		seriesID, hour.UnixNano()).Scan(&bucket.Avg, &bucket.Min, &bucket.Max, &bucket.Count)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("read hourly rollup: %w", err)
+func appendReadings(ctx context.Context, tx *sql.Tx, seriesIDs map[seriesKey]int64, changes []core.Change) error {
+	var readings columns
+	for _, c := range changes {
+		if err := readings.add(seriesIDs[keyOf(c)], c); err != nil {
+			return err
+		}
 	}
-	bucket = bucket.Add(v)
+	inserted, err := insertReadings(ctx, tx, readings)
+	if err != nil {
+		return err
+	}
+	added := make(map[bucketKey][]float64)
+	for i, number := range readings.numbers {
+		key := readingKey{seriesID: readings.seriesIDs[i], observedAt: readings.observedAt[i]}
+		if !inserted[key] {
+			continue
+		}
+		// Only the first of two readings with one time was stored.
+		delete(inserted, key)
+		if number != nil {
+			bucket := bucketKey{seriesID: key.seriesID, hour: core.Hour(changes[i].Property.ObservedAt).UnixNano()}
+			added[bucket] = append(added[bucket], *number)
+		}
+	}
+	return rollUp(ctx, tx, added)
+}
+
+// insertReadings returns the readings that were not stored yet.
+func insertReadings(ctx context.Context, tx *sql.Tx, readings columns) (map[readingKey]bool, error) {
+	rows, err := tx.QueryContext(ctx, `
+		INSERT INTO history (series_id, observed_at, value_num, value_json)
+		SELECT series_id, observed_at, value_num, value_json
+		FROM unnest($1::bigint[], $2::bigint[], $3::float8[], $4::text[]) WITH ORDINALITY
+			AS input (series_id, observed_at, value_num, value_json, n)
+		ORDER BY n
+		ON CONFLICT (series_id, observed_at) DO NOTHING
+		RETURNING series_id, observed_at`,
+		readings.seriesIDs, readings.observedAt, readings.numbers, readings.encoded)
+	if err != nil {
+		return nil, fmt.Errorf("append readings: %w", err)
+	}
+	defer rows.Close()
+	inserted := make(map[readingKey]bool, len(readings.seriesIDs))
+	for rows.Next() {
+		var key readingKey
+		if err := rows.Scan(&key.seriesID, &key.observedAt); err != nil {
+			return nil, fmt.Errorf("append readings: %w", err)
+		}
+		inserted[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("append readings: %w", err)
+	}
+	return inserted, nil
+}
+
+type bucketKey struct {
+	seriesID, hour int64
+}
+
+func rollUp(ctx context.Context, tx *sql.Tx, added map[bucketKey][]float64) error {
+	if len(added) == 0 {
+		return nil
+	}
+	buckets, err := readBuckets(ctx, tx, slices.Collect(maps.Keys(added)))
+	if err != nil {
+		return err
+	}
+	var (
+		seriesIDs, hours, counts []int64
+		avgs, mins, maxs         []float64
+	)
+	for key, numbers := range added {
+		bucket := buckets[key]
+		for _, v := range numbers {
+			bucket = bucket.Add(v)
+		}
+		seriesIDs, hours, counts = append(seriesIDs, key.seriesID), append(hours, key.hour), append(counts, int64(bucket.Count))
+		avgs, mins, maxs = append(avgs, bucket.Avg), append(mins, bucket.Min), append(maxs, bucket.Max)
+	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO history_hourly (series_id, hour, avg, min, max, count) VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO history_hourly (series_id, hour, avg, min, max, count)
+		SELECT * FROM unnest($1::bigint[], $2::bigint[], $3::float8[], $4::float8[], $5::float8[], $6::bigint[])
 		ON CONFLICT (series_id, hour) DO UPDATE
 		SET avg = excluded.avg, min = excluded.min, max = excluded.max, count = excluded.count`,
-		seriesID, hour.UnixNano(), bucket.Avg, bucket.Min, bucket.Max, bucket.Count)
+		seriesIDs, hours, avgs, mins, maxs, counts)
 	if err != nil {
-		return fmt.Errorf("write hourly rollup: %w", err)
+		return fmt.Errorf("write hourly rollups: %w", err)
 	}
 	return nil
+}
+
+func readBuckets(ctx context.Context, tx *sql.Tx, keys []bucketKey) (map[bucketKey]core.HourlyBucket, error) {
+	var seriesIDs, hours []int64
+	for _, key := range keys {
+		seriesIDs, hours = append(seriesIDs, key.seriesID), append(hours, key.hour)
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT r.series_id, r.hour, r.avg, r.min, r.max, r.count
+		FROM history_hourly r JOIN unnest($1::bigint[], $2::bigint[]) AS input (series_id, hour) USING (series_id, hour)`,
+		seriesIDs, hours)
+	if err != nil {
+		return nil, fmt.Errorf("read hourly rollups: %w", err)
+	}
+	defer rows.Close()
+	buckets := make(map[bucketKey]core.HourlyBucket, len(keys))
+	for rows.Next() {
+		var (
+			key bucketKey
+			b   core.HourlyBucket
+		)
+		if err := rows.Scan(&key.seriesID, &key.hour, &b.Avg, &b.Min, &b.Max, &b.Count); err != nil {
+			return nil, fmt.Errorf("read hourly rollups: %w", err)
+		}
+		buckets[key] = b
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read hourly rollups: %w", err)
+	}
+	return buckets, nil
 }
 
 // Range returns at most limit readings of property observed in [from, to), earliest first.

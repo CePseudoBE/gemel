@@ -213,15 +213,8 @@ func (s *Store) Create(ctx context.Context, e core.Entity) error {
 	if inserted == 0 {
 		return fmt.Errorf("%w: %s", store.ErrAlreadyExists, e.ID)
 	}
-	for name, p := range e.Properties {
-		c := core.Change{EntityID: e.ID, Name: name, Property: p}
-		seriesID, err := lockOneSeries(ctx, tx, c)
-		if err != nil {
-			return err
-		}
-		if err := writeLatest(ctx, tx, seriesID, c); err != nil {
-			return err
-		}
+	if err := writeProperties(ctx, tx, e); err != nil {
+		return err
 	}
 	if err := writeRelationships(ctx, tx, e); err != nil {
 		return err
@@ -229,13 +222,29 @@ func (s *Store) Create(ctx context.Context, e core.Entity) error {
 	return commit(tx)
 }
 
+func writeProperties(ctx context.Context, tx *sql.Tx, e core.Entity) error {
+	if len(e.Properties) == 0 {
+		return nil
+	}
+	changes := make([]core.Change, 0, len(e.Properties))
+	for name, p := range e.Properties {
+		changes = append(changes, core.Change{EntityID: e.ID, Name: name, Property: p})
+	}
+	seriesIDs, err := lockSeries(ctx, tx, changes)
+	if err != nil {
+		return err
+	}
+	return writeLatest(ctx, tx, seriesIDs, changes)
+}
+
 // Apply applies changes in order in one transaction and stores nothing if any change fails.
 func (s *Store) Apply(ctx context.Context, changes []core.Change) error {
 	return s.write(ctx, changes, writeLatest)
 }
 
-// write validates changes, locks their series and calls writeOne for each in order, in one transaction.
-func (s *Store) write(ctx context.Context, changes []core.Change, writeOne func(context.Context, *sql.Tx, int64, core.Change) error) error {
+// write validates changes, locks their series and calls writeAll, in one transaction. Every step sends the
+// whole batch at once, because one round trip for each change would take longer than ingest waits.
+func (s *Store) write(ctx context.Context, changes []core.Change, writeAll func(context.Context, *sql.Tx, map[seriesKey]int64, []core.Change) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
@@ -248,27 +257,36 @@ func (s *Store) write(ctx context.Context, changes []core.Change, writeOne func(
 	if err != nil {
 		return err
 	}
-	for _, c := range changes {
-		if err := writeOne(ctx, tx, seriesIDs[keyOf(c)], c); err != nil {
-			return err
-		}
+	if err := writeAll(ctx, tx, seriesIDs, changes); err != nil {
+		return err
 	}
 	return commit(tx)
 }
 
 func validateChanges(ctx context.Context, tx *sql.Tx, changes []core.Change) error {
-	headers := make(map[core.EntityID]core.Entity)
+	seen := make(map[core.EntityID]bool)
+	var ids []string
 	for _, c := range changes {
-		e, ok := headers[c.EntityID]
+		if !seen[c.EntityID] {
+			seen[c.EntityID] = true
+			ids = append(ids, c.EntityID.String())
+		}
+	}
+	entities, err := listHeaders(ctx, tx, `SELECT id, place FROM entities WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return err
+	}
+	byID := indexByID(entities)
+	if err := addRelationships(ctx, tx, byID, `SELECT from_id, name, to_id FROM relationships WHERE from_id = ANY($1)`, ids); err != nil {
+		return err
+	}
+	for _, c := range changes {
+		e, ok := byID[c.EntityID.String()]
 		if !ok {
-			var err error
-			if e, err = readEntityHeader(ctx, tx, c.EntityID); err != nil {
-				return err
-			}
-			headers[c.EntityID] = e
+			return fmt.Errorf("%w: %s", store.ErrNotFound, c.EntityID)
 		}
 		// Applying without properties runs only core's change validation; the late-data rule lives in writeLatest.
-		if _, err := core.Apply(e, c); err != nil {
+		if _, err := core.Apply(*e, c); err != nil {
 			return fmt.Errorf("change %s: %w", c.EntityID, err)
 		}
 	}
@@ -276,12 +294,12 @@ func validateChanges(ctx context.Context, tx *sql.Tx, changes []core.Change) err
 }
 
 type seriesKey struct {
-	entityID core.EntityID
+	entityID string
 	property string
 }
 
 func keyOf(c core.Change) seriesKey {
-	return seriesKey{entityID: c.EntityID, property: c.Name}
+	return seriesKey{entityID: c.EntityID.String(), property: c.Name}
 }
 
 // lockSeries returns the series ID of every change, creating missing series. The sorted order keeps
@@ -290,31 +308,40 @@ func lockSeries(ctx context.Context, tx *sql.Tx, changes []core.Change) (map[ser
 	sorted := slices.SortedStableFunc(slices.Values(changes), func(a, b core.Change) int {
 		return cmp.Or(cmp.Compare(a.EntityID.String(), b.EntityID.String()), cmp.Compare(a.Name, b.Name))
 	})
-	ids := make(map[seriesKey]int64)
+	sorted = slices.CompactFunc(sorted, func(a, b core.Change) bool { return keyOf(a) == keyOf(b) })
+	var entityIDs, properties, units []string
 	for _, c := range sorted {
-		if _, ok := ids[keyOf(c)]; ok {
-			continue
+		entityIDs = append(entityIDs, c.EntityID.String())
+		properties = append(properties, c.Name)
+		units = append(units, c.Property.Unit)
+	}
+	// The update changes nothing: it locks an existing row and makes RETURNING yield its ID.
+	rows, err := tx.QueryContext(ctx, `
+		INSERT INTO series (entity_id, property, unit)
+		SELECT entity_id, property, unit
+		FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS input (entity_id, property, unit, n)
+		ORDER BY n
+		ON CONFLICT (entity_id, property) DO UPDATE SET unit = series.unit
+		RETURNING id, entity_id, property`, entityIDs, properties, units)
+	if err != nil {
+		return nil, fmt.Errorf("lock series: %w", err)
+	}
+	defer rows.Close()
+	ids := make(map[seriesKey]int64, len(sorted))
+	for rows.Next() {
+		var (
+			id                 int64
+			entityID, property string
+		)
+		if err := rows.Scan(&id, &entityID, &property); err != nil {
+			return nil, fmt.Errorf("lock series: %w", err)
 		}
-		id, err := lockOneSeries(ctx, tx, c)
-		if err != nil {
-			return nil, err
-		}
-		ids[keyOf(c)] = id
+		ids[seriesKey{entityID: entityID, property: property}] = id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("lock series: %w", err)
 	}
 	return ids, nil
-}
-
-func lockOneSeries(ctx context.Context, tx *sql.Tx, c core.Change) (int64, error) {
-	var id int64
-	// The update changes nothing: it locks an existing row and makes RETURNING yield its ID.
-	err := tx.QueryRowContext(ctx, `
-		INSERT INTO series (entity_id, property, unit) VALUES ($1, $2, $3)
-		ON CONFLICT (entity_id, property) DO UPDATE SET unit = series.unit
-		RETURNING id`, c.EntityID.String(), c.Name, c.Property.Unit).Scan(&id)
-	if err != nil {
-		return 0, fmt.Errorf("lock series %s of %s: %w", c.Name, c.EntityID, err)
-	}
-	return id, nil
 }
 
 func requireEntity(ctx context.Context, tx *sql.Tx, id core.EntityID) error {
@@ -404,30 +431,67 @@ func readRelationships(ctx context.Context, tx *sql.Tx, id core.EntityID) (map[s
 	return relationships, nil
 }
 
-func writeLatest(ctx context.Context, tx *sql.Tx, seriesID int64, c core.Change) error {
+func writeLatest(ctx context.Context, tx *sql.Tx, seriesIDs map[seriesKey]int64, changes []core.Change) error {
+	// One statement cannot update a row twice, so only the change that wins each series is sent.
+	newest := make(map[int64]core.Change, len(seriesIDs))
+	for _, c := range changes {
+		id := seriesIDs[keyOf(c)]
+		if current, ok := newest[id]; !ok || c.Property.ObservedAt.After(current.Property.ObservedAt) {
+			newest[id] = c
+		}
+	}
+	var (
+		readings columns
+		units    []string
+	)
+	for id, c := range newest {
+		if err := readings.add(id, c); err != nil {
+			return err
+		}
+		units = append(units, c.Property.Unit)
+	}
+	// The unit belongs to the current value, so a late reading must not change it.
+	_, err := tx.ExecContext(ctx, `
+		WITH input AS (
+			SELECT * FROM unnest($1::bigint[], $2::bigint[], $3::float8[], $4::text[], $5::text[])
+				AS input (series_id, observed_at, value_num, value_json, unit)
+		), written AS (
+			INSERT INTO latest (series_id, observed_at, value_num, value_json)
+			SELECT series_id, observed_at, value_num, value_json FROM input
+			ON CONFLICT (series_id) DO UPDATE
+			SET observed_at = excluded.observed_at, value_num = excluded.value_num, value_json = excluded.value_json
+			WHERE excluded.observed_at > latest.observed_at
+			RETURNING series_id
+		)
+		UPDATE series SET unit = input.unit
+		FROM input JOIN written USING (series_id)
+		WHERE series.id = input.series_id AND series.unit <> input.unit`,
+		readings.seriesIDs, readings.observedAt, readings.numbers, readings.encoded, units)
+	if err != nil {
+		return fmt.Errorf("write current values: %w", err)
+	}
+	return nil
+}
+
+// columns holds readings as one array for each column, the form unnest takes. NULL is a nil pointer,
+// because pgx cannot encode arrays of sql.Null types in the modes used behind PgBouncer.
+type columns struct {
+	seriesIDs, observedAt []int64
+	numbers               []*float64
+	encoded               []*string
+}
+
+func (r *columns) add(seriesID int64, c core.Change) error {
 	number, encoded, err := encodeValue(c.Property.Value)
 	if err != nil {
 		return fmt.Errorf("write %s of %s: %w", c.Name, c.EntityID, err)
 	}
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO latest (series_id, observed_at, value_num, value_json) VALUES ($1, $2, $3, $4)
-		ON CONFLICT (series_id) DO UPDATE
-		SET observed_at = excluded.observed_at, value_num = excluded.value_num, value_json = excluded.value_json
-		WHERE excluded.observed_at > latest.observed_at`,
-		seriesID, c.Property.ObservedAt.UnixNano(), number, encoded)
-	if err != nil {
-		return fmt.Errorf("write %s of %s: %w", c.Name, c.EntityID, err)
-	}
-	written, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("write %s of %s: %w", c.Name, c.EntityID, err)
-	}
-	if written == 0 {
-		return nil
-	}
-	// The unit belongs to the current value, so a late reading must not change it.
-	if _, err := tx.ExecContext(ctx, `UPDATE series SET unit = $1 WHERE id = $2`, c.Property.Unit, seriesID); err != nil {
-		return fmt.Errorf("write unit of %s of %s: %w", c.Name, c.EntityID, err)
+	r.seriesIDs = append(r.seriesIDs, seriesID)
+	r.observedAt = append(r.observedAt, c.Property.ObservedAt.UnixNano())
+	if number.Valid {
+		r.numbers, r.encoded = append(r.numbers, &number.Float64), append(r.encoded, nil)
+	} else {
+		r.numbers, r.encoded = append(r.numbers, nil), append(r.encoded, &encoded.String)
 	}
 	return nil
 }

@@ -17,15 +17,12 @@ func (s *Store) List(ctx context.Context) ([]core.Entity, error) {
 		return nil, fmt.Errorf("begin: %w", err)
 	}
 	defer rollback(tx)
-	entities, err := listHeaders(ctx, tx)
+	entities, err := listHeaders(ctx, tx, `SELECT id, place FROM entities ORDER BY id COLLATE "C"`)
 	if err != nil {
 		return nil, err
 	}
-	byID := make(map[string]*core.Entity, len(entities))
-	for i := range entities {
-		byID[entities[i].ID.String()] = &entities[i]
-	}
-	if err := addRelationships(ctx, tx, byID); err != nil {
+	byID := indexByID(entities)
+	if err := addRelationships(ctx, tx, byID, `SELECT from_id, name, to_id FROM relationships`); err != nil {
 		return nil, err
 	}
 	if err := addProperties(ctx, tx, byID); err != nil {
@@ -34,8 +31,16 @@ func (s *Store) List(ctx context.Context) ([]core.Entity, error) {
 	return entities, nil
 }
 
-func listHeaders(ctx context.Context, tx *sql.Tx) ([]core.Entity, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, place FROM entities ORDER BY id COLLATE "C"`)
+func indexByID(entities []core.Entity) map[string]*core.Entity {
+	byID := make(map[string]*core.Entity, len(entities))
+	for i := range entities {
+		byID[entities[i].ID.String()] = &entities[i]
+	}
+	return byID
+}
+
+func listHeaders(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]core.Entity, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list entities: %w", err)
 	}
@@ -64,8 +69,8 @@ func listHeaders(ctx context.Context, tx *sql.Tx) ([]core.Entity, error) {
 	return entities, nil
 }
 
-func addRelationships(ctx context.Context, tx *sql.Tx, byID map[string]*core.Entity) error {
-	rows, err := tx.QueryContext(ctx, `SELECT from_id, name, to_id FROM relationships`)
+func addRelationships(ctx context.Context, tx *sql.Tx, byID map[string]*core.Entity, query string, args ...any) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("list relationships: %w", err)
 	}

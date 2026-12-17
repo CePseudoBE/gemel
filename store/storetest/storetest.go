@@ -33,6 +33,7 @@ func RunEntityStore(t *testing.T, newStore func(t *testing.T) store.EntityStore)
 	t.Run("apply one change", c.applyOne)
 	t.Run("apply adds new property", c.applyNewProperty)
 	t.Run("apply batch in order", c.applyBatch)
+	t.Run("batch with two values for one time keeps the first", c.applyOneTimeTwice)
 	t.Run("same change applied twice", c.applyTwice)
 	t.Run("entities are kept apart", c.entitiesKeptApart)
 	t.Run("apply on missing entity", c.applyMissing)
@@ -510,6 +511,24 @@ func (c contract) applyMissing(t *testing.T) {
 	if !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("Apply() error = %v, want ErrNotFound", err)
 	}
+}
+
+func (c contract) applyOneTimeTwice(t *testing.T) {
+	s, room := c.newRoom(t)
+	later := t0.Add(time.Minute)
+	humidity := core.Property{Value: core.TextValue("dry"), ObservedAt: later}
+	mustApply(t, s,
+		core.Change{EntityID: room.ID, Name: "co2", Property: property(450, "ppb", t0.Add(time.Second))},
+		core.Change{EntityID: room.ID, Name: "co2", Property: property(500, "ppm", later)},
+		core.Change{EntityID: room.ID, Name: "humidity", Property: humidity},
+		core.Change{EntityID: room.ID, Name: "co2", Property: property(600, "percent", later)},
+		core.Change{EntityID: room.ID, Name: "humidity", Property: property(40, "percent", later)},
+		core.Change{EntityID: room.ID, Name: "temperature", Property: property(99, "kelvin", t0)},
+	)
+	want := maps.Clone(room.Properties)
+	want["co2"] = property(500, "ppm", later)
+	want["humidity"] = humidity
+	assertProperties(t, mustGet(t, s, room.ID), want)
 }
 
 func (c contract) applyTwice(t *testing.T) {
